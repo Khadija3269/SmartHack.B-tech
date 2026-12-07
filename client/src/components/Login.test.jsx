@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+// npm i -D -vitest @testing-library/react @testing-library/jest-dom @testing-library/user-event
 // Keep the page chrome and real network/auth logic out of these tests.
 vi.mock("@/components/SiteHeader", () => ({ SiteHeader: () => null }));
 vi.mock("@/lib/auth", async () => {
