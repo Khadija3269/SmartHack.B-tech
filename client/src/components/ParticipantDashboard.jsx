@@ -3,10 +3,17 @@ import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SidebarProfile } from "@/components/SidebarProfile";
 import { currentUser } from "@/lib/auth";
+import { TeamInvitations } from "@/components/TeamPanel";
+import { StatusBadge } from "@/components/StatusBadge";
 import {
   leaveHackathon,
   myJoinedHackathons,
   mySubmissions,
+  refreshHackathons,
+  refreshRegistrations,
+  refreshTeamInvites,
+  refreshTeams,
+  refreshUsers,
 } from "@/lib/store";
 import {
   getNotifications,
@@ -36,6 +43,8 @@ function ParticipantDashboard() {
   useEffect(() => {
     if (!user) navigate("/login");
     refresh();
+    // Pull teams + invites so invitations sent to this email show up here.
+    Promise.all([refreshTeams(), refreshTeamInvites(), refreshRegistrations(), refreshHackathons(), refreshUsers()]).finally(refresh);
   }, [navigate]);
 
   useEffect(() => {
@@ -44,7 +53,9 @@ function ParticipantDashboard() {
 
   const handleLeave = (id, title) => {
     if (!window.confirm(`Leave "${title}"?`)) return;
-    leaveHackathon(id);
+    leaveHackathon(id)
+      .then(refresh)
+      .catch((e) => { alert(e.message || "Could not leave this hackathon."); refresh(); });
     refresh();
   };
 
@@ -83,6 +94,7 @@ function ParticipantDashboard() {
           </section>
 
           <main className="max-w-3xl mx-auto w-full p-6">
+            <TeamInvitations onChange={refresh} />
             <div className="flex justify-center mb-6">
               {["Your Hackathons", "Notifications"].map((tab) => (
                 <button
@@ -107,6 +119,9 @@ function ParticipantDashboard() {
             {/* YOUR HACKATHONS */}
             {activeTab === "Your Hackathons" && (
               <div className="space-y-4">
+                <div className="text-right">
+                  <Link to="/certificates" className="text-sm font-semibold text-purple-700 underline">🎓 My certificates</Link>
+                </div>
                 {items.length === 0 && (
                   <div className="text-center text-gray-500 py-10">
                     You haven't joined any hackathon yet.{" "}
@@ -119,7 +134,10 @@ function ParticipantDashboard() {
                   const sub = submittedFor(h.id);
                   return (
                     <div key={h.id} className="border border-gray-300 rounded-lg p-5 bg-white">
-                      <h3 className="font-bold text-base mb-2">{h.title}</h3>
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <h3 className="font-bold text-base">{h.title}</h3>
+                        <StatusBadge hackathon={h} />
+                      </div>
                       <p className="text-sm mb-1">
                         <span className="font-semibold">Status:</span>{" "}
                         <span className={`font-semibold ${sub ? "text-blue-600" : "text-green-600"}`}>
@@ -138,6 +156,15 @@ function ParticipantDashboard() {
                         >
                           View Details
                         </Link>
+                        <Link
+                          to={`/mentor-resources/${h.id}`}
+                          className="bg-[#5B8FCF] text-white text-xs font-semibold rounded px-4 py-2"
+                        >
+                          📎 Mentor files
+                        </Link>
+                        {h.closed && (
+                          <Link to="/certificates" className="bg-purple-700 text-white text-xs font-semibold rounded px-4 py-2">🎓 Certificate</Link>
+                        )}
                         {!sub && (
                           <Link
                             to={`/submit-project?hackathonId=${h.id}`}

@@ -15,7 +15,29 @@ import {
   refreshRegistrations,
   refreshSubmissions,
   refreshUsers,
+  categoriesOf,
 } from "@/lib/store";
+import { StatusBadge } from "@/components/StatusBadge";
+import { addDays, localDateStr } from "@/lib/validation";
+
+// Quick period presets for the report (Member 1 — reports by time period).
+const PRESETS = [
+  ["", "Any time"],
+  ["30", "Last 30 days"],
+  ["90", "Last 3 months"],
+  ["year", "This year"],
+  ["lastyear", "Last year"],
+  ["custom", "Custom range…"],
+];
+function presetRange(key) {
+  const today = localDateStr();
+  const y = Number(today.slice(0, 4));
+  if (key === "30") return [addDays(today, -30), today];
+  if (key === "90") return [addDays(today, -90), today];
+  if (key === "year") return [`${y}-01-01`, `${y}-12-31`];
+  if (key === "lastyear") return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+  return ["", ""];
+}
 
 const pct = (n) => `${Math.round((n || 0) * 100)}%`;
 const fmtScore = (v) => (v == null ? "—" : v.toFixed(1));
@@ -45,12 +67,22 @@ function ReportsPage() {
   const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("all");
+  const [preset, setPreset] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [ready, setReady] = useState(false);
+  const rangeError = from && to && from > to ? "The start of the period can't be after its end." : "";
+
+  const choosePreset = (key) => {
+    setPreset(key);
+    if (key !== "custom") { const [f, t] = presetRange(key); setFrom(f); setTo(t); }
+  };
 
   // Rebuild the report whenever a filter changes (data is already cached).
   useEffect(() => {
-    if (ready) setReport(platformReport({ category, status }));
-  }, [category, status, ready]);
+    if (ready && !rangeError) setReport(platformReport({ category, status, from, to }));
+  }, [category, status, from, to, ready, rangeError]);
+  const periodLabel = from || to ? `${from || "the beginning"} → ${to || "today and later"}` : "Any time";
 
   useEffect(() => {
     if (!me) { navigate("/login"); return; }
@@ -92,6 +124,7 @@ function ReportsPage() {
               <p className="text-sm text-gray-600">
                 Category: {category || (isAdminUser ? "All categories" : myCategories().join(", ") || "—")} · Status: {status === "all" ? "Active & archived" : status}
               </p>
+              <p className="text-sm text-gray-600">Period: {periodLabel}</p>
             </div>
 
             {/* Filters + print (hidden when printing) */}
@@ -109,12 +142,34 @@ function ReportsPage() {
                 <option value="active">Active only</option>
                 <option value="archived">Archived only</option>
               </select>
+              <label htmlFor="rep-period" className="text-[#1f3a68] font-semibold text-sm">Period:</label>
+              <select id="rep-period" value={preset} onChange={(e) => choosePreset(e.target.value)}
+                className="border border-[#5B8FCF] rounded-md px-3 py-1.5 bg-white text-[#1f3a68] text-sm font-medium">
+                {PRESETS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+              {(preset === "custom" || from || to) && (
+                <span className="flex items-center gap-1 text-sm">
+                  <label htmlFor="rep-from" className="sr-only">From</label>
+                  <input id="rep-from" type="date" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setPreset("custom"); }}
+                    className="border border-[#5B8FCF] rounded-md px-2 py-1" />
+                  <span>→</span>
+                  <label htmlFor="rep-to" className="sr-only">To</label>
+                  <input id="rep-to" type="date" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setPreset("custom"); }}
+                    className="border border-[#5B8FCF] rounded-md px-2 py-1" />
+                </span>
+              )}
               <Link to="/leaderboard" className="text-sm font-semibold text-[#1f3a68] underline ml-2">🏆 Leaderboard →</Link>
               <button onClick={() => window.print()}
                 className="ml-auto bg-[#1f3a68] text-white rounded px-4 py-2 text-sm font-semibold hover:opacity-90">
                 🖨️ Print / Save as PDF
               </button>
             </div>
+            {rangeError && <p role="alert" className="no-print -mt-3 mb-4 text-sm text-red-600">{rangeError}</p>}
+            {(from || to) && !rangeError && (
+              <p className="no-print -mt-3 mb-4 text-sm text-gray-600">
+                Showing hackathons that ran (at least partly) between <strong>{periodLabel}</strong> — {report.hackathonCount} found.
+              </p>
+            )}
 
             <div className="flex items-center gap-3 mb-6">
               <div className="flex-1 h-px bg-[#1f3a68]" />
@@ -174,7 +229,10 @@ function ReportsPage() {
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="font-bold">{r.hackathon?.title || "Untitled hackathon"}</h3>
                     <div className="flex gap-2">
-                      <span className="bg-[#1f3a68] text-white text-xs font-semibold rounded-full px-2.5 py-0.5">{r.hackathon?.category || "Uncategorized"}</span>
+                      {(categoriesOf(r.hackathon).length ? categoriesOf(r.hackathon) : ["Uncategorized"]).map((c) => (
+                        <span key={c} className="bg-[#1f3a68] text-white text-xs font-semibold rounded-full px-2.5 py-0.5">{c}</span>
+                      ))}
+                      <StatusBadge hackathon={r.hackathon} />
                       {isArchived(r.hackathon) && <span className="bg-gray-500 text-white text-xs font-semibold rounded-full px-2.5 py-0.5">Archived</span>}
                     </div>
                   </div>

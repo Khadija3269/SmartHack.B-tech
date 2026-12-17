@@ -28,6 +28,7 @@ export async function saveUser(user) {
     cvName: user.cvName,
     cvData: user.cvData,
     categories: user.categories,
+    specializations: user.specializations,
   });
   await refreshUsers();
   notifyUserRegistered(cache.users, created);

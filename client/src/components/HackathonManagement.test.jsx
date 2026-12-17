@@ -44,8 +44,8 @@ function seed() {
     { email: "org@t.com", fullName: "Org", role: "organizer", status: "Active", categories: ["Web"] },
   ];
   cache.hackathons = [
-    { id: "h1", title: "Alpha Hack", theme: "Web apps", category: "Web", startDate: "2099-01-01", endDate: FUTURE, location: "Muscat", description: "Build web apps" },
-    { id: "h2", title: "Beta Hack", theme: "Machine learning", category: "AI", startDate: "2099-02-01", endDate: FUTURE, location: "Salalah", description: "Build AI" },
+    { id: "h1", title: "Alpha Hack", theme: "Web apps", category: "Web", startDate: "2099-01-01", endDate: "2099-01-05", location: "Muscat", description: "Build web apps" },
+    { id: "h2", title: "Beta Hack", theme: "Machine learning", category: "AI", startDate: "2099-02-01", endDate: "2099-02-05", location: "Salalah", description: "Build AI" },
     { id: "h3", title: "Old Hack", theme: "Retro", category: "Web", startDate: "2020-01-01", endDate: "2020-01-03", location: "Sohar", description: "Past event" },
   ];
   cache.registrations = [];
@@ -134,12 +134,93 @@ describe("Create hackathon", () => {
     fillValid();
     fireEvent.change(field("Submission Deadline"), { target: { value: "2099-03-02" } });
     fireEvent.change(screen.getByPlaceholderText(/Milestone/), { target: { value: "Opening Ceremony" } });
+    fireEvent.change(document.querySelector('input[type="datetime-local"]'), { target: { value: "2099-03-01T09:00" } });
     fireEvent.click(screen.getByRole("button", { name: "+ Add milestone" })); // second row stays empty
     submit();
     await screen.findByText("HACKATHON CREATED");
     const body = api.post.mock.calls[0][1];
     expect(body.submissionDeadline).toBe("2099-03-02");
-    expect(body.timeline).toEqual([{ label: "Opening Ceremony", date: "" }]);
+    expect(body.timeline).toEqual([{ label: "Opening Ceremony", date: "2099-03-01T09:00" }]);
+  });
+
+  it("rejects a milestone that has no date", async () => {
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid();
+    fireEvent.change(screen.getByPlaceholderText(/Milestone/), { target: { value: "Opening Ceremony" } });
+    submit();
+    expect(await screen.findByText(/pick a date and time/i)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("rejects dates in the past, an end before the start, and a deadline outside the event", async () => {
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid();
+    fireEvent.change(field("Start Date"), { target: { value: "2020-01-05" } });
+    fireEvent.change(field("End Date"), { target: { value: "2020-01-02" } });
+    submit();
+    expect(await screen.findByText(/Start date can't be in the past/i)).toBeInTheDocument();
+    expect(screen.getByText(/End date can't be before the start date/i)).toBeInTheDocument();
+    fireEvent.change(field("Start Date"), { target: { value: "2099-03-01" } });
+    fireEvent.change(field("End Date"), { target: { value: "2099-03-03" } });
+    fireEvent.change(field("Submission Deadline"), { target: { value: "2099-03-09" } });
+    expect(await screen.findByText(/Submission deadline can't be after the hackathon ends/i)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("rejects a hackathon whose dates overlap another one", async () => {
+    cache.hackathons.push({ id: "h9", title: "Busy Hack", category: "Web", location: "Sultan Qaboos University", startDate: "2099-03-02", endDate: "2099-03-04" });
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid();
+    submit();
+    expect(await screen.findByText(/Clashes with "Busy Hack"/i)).toBeInTheDocument();
+    // …and it says how to fix it: free dates after the clashing event, and where to archive old ones
+    expect(screen.getByText(/Earliest free dates/)).toHaveTextContent("2099-03-05 → 2099-03-07");
+    expect(screen.getByRole("link", { name: "Manage Hackathons" })).toHaveAttribute("href", "/manage-hackathons");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("rejects an overlapping hackathon in the same category at another location", async () => {
+    cache.hackathons.push({ id: "h6", title: "Same Cat Hack", category: "Web", location: "Somewhere Else Entirely", startDate: "2099-03-02", endDate: "2099-03-02" });
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid(); // 2099-03-01 → 2099-03-03, Web, Sultan Qaboos University
+    submit();
+    expect(await screen.findByText(/Clashes with "Same Cat Hack"/i)).toBeInTheDocument();
+    expect(screen.getByText(/Earliest free dates/)).toHaveTextContent("2099-03-03 → 2099-03-05");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("lets a hackathon with a different location and category run at the same time", async () => {
+    cache.hackathons.push({ id: "h7", title: "Parallel Hack", category: "Mobile", categories: ["Mobile"], location: "Somewhere Else Entirely", startDate: "2099-03-01", endDate: "2099-03-03" });
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid(); // same dates, but Web at Sultan Qaboos University
+    submit();
+    await screen.findByText("HACKATHON CREATED");
+    expect(api.post).toHaveBeenCalled();
+  });
+
+  it("allows the same venue on different dates", async () => {
+    cache.hackathons.push({ id: "h8", title: "Same Venue Earlier", category: "Web", location: "Sultan Qaboos University", startDate: "2099-02-20", endDate: "2099-02-22" });
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid(); // 2099-03-01 → 2099-03-03 at the same venue as h8: no overlap, so fine
+    submit();
+    await screen.findByText("HACKATHON CREATED");
+    expect(api.post).toHaveBeenCalled();
+  });
+
+  it("shows the server's explanation when it refuses to create the hackathon", async () => {
+    api.post.mockRejectedValueOnce(Object.assign(new Error("Clashes with \"Hidden Hack\"."), { errors: ["Clashes with \"Hidden Hack\"."] }));
+    wrap(<CreateHackathon />);
+    await screen.findByRole("heading", { name: "Create Hackathon" });
+    fillValid();
+    submit();
+    expect(await screen.findByText(/Clashes with "Hidden Hack"/i)).toBeInTheDocument();
+    expect(screen.queryByText("HACKATHON CREATED")).not.toBeInTheDocument();
   });
 
   it("an organizer can only pick their assigned categories", async () => {
@@ -270,11 +351,22 @@ describe("Manage hackathons", () => {
     wrap(<ManageHackathons />);
     await screen.findByText("Alpha Hack");
     fireEvent.click(within(cardOf("Alpha Hack")).getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Submission deadline"), { target: { value: "2099-12-30" } });
-    fireEvent.change(screen.getByLabelText("End"), { target: { value: "2099-12-31" } });
+    fireEvent.change(screen.getByLabelText("Submission deadline"), { target: { value: "2099-01-09" } });
+    fireEvent.change(screen.getByLabelText("End"), { target: { value: "2099-01-10" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Hackathon updated.");
-    expect(api.put.mock.calls[0][1]).toMatchObject({ submissionDeadline: "2099-12-30", endDate: "2099-12-31" });
+    expect(api.put.mock.calls[0][1]).toMatchObject({ submissionDeadline: "2099-01-09", endDate: "2099-01-10" });
+  });
+
+  it("refuses an edit that makes a hackathon run into another one at the same location", async () => {
+    cache.hackathons.find((h) => h.id === "h2").location = "Muscat"; // same as Alpha Hack (different category)
+    wrap(<ManageHackathons />);
+    await screen.findByText("Alpha Hack");
+    fireEvent.click(within(cardOf("Alpha Hack")).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("End"), { target: { value: "2099-02-02" } }); // Beta starts 2099-02-01
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Clashes with "Beta Hack"/)).toBeInTheDocument();
+    expect(api.put).not.toHaveBeenCalled();
   });
 
   it("cancelling an edit changes nothing", async () => {

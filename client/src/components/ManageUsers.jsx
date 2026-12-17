@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { api } from "@/lib/api";
-import { getCategories, getUsersWithStatus, setUserStatus, deleteUser, refreshUsers, setOrganizerCategories } from "@/lib/store";
+import { getCategories, getUsersWithStatus, setUserStatus, deleteUser, refreshUsers, refreshEvaluations, refreshSubmissions, judgeEvaluationCount, setOrganizerCategories } from "@/lib/store";
 
 const PRO_ROLES = ["judge", "mentor", "organizer", "admin"];
 const ROLE_OPTIONS = ["all", "participant", "judge", "organizer", "mentor", "admin"];
@@ -23,7 +23,7 @@ function ManageUsersPage() {
   };
 
   const refresh = () => setUsers(getUsersWithStatus());
-  useEffect(() => { refreshUsers().finally(refresh); }, []);
+  useEffect(() => { Promise.all([refreshUsers(), refreshEvaluations(), refreshSubmissions()]).finally(refresh); }, []);
 
   const filtered = useMemo(
     () => roleFilter === "all" ? users : users.filter((u) => u.role === roleFilter),
@@ -34,7 +34,9 @@ function ManageUsersPage() {
 
   const handleDelete = (email) => {
     if (!confirm("Delete this user?")) return;
-    deleteUser(email);
+    deleteUser(email)
+      .then(refresh)
+      .catch((e) => { alert(e.message || "Could not delete this user."); refresh(); });
     refresh();
   };
 
@@ -113,8 +115,8 @@ function ManageUsersPage() {
                 </div>
                 <div className="capitalize">
                   {u.role}
-                  {u.role === "organizer" && (
-                    <div className="text-xs text-gray-600 font-normal normal-case">{(u.categories || []).join(", ") || "no categories"}</div>
+                  {["organizer", "judge", "mentor"].includes(u.role) && (
+                    <div className={`text-xs font-normal normal-case ${(u.categories || []).length ? "text-gray-600" : "text-red-600"}`}>{(u.categories || []).join(", ") || "⚠️ no categories"}</div>
                   )}
                 </div>
                 <div className={`${statusColor(u.status)} font-bold`}>{u.status}</div>
@@ -130,7 +132,15 @@ function ManageUsersPage() {
                       <button onClick={() => { setUserStatus(u.email, "Active"); refresh(); }} className="bg-green-600 text-white rounded w-28 py-1 text-sm">Activate</button>
                     </>
                   )}
-                  <button onClick={() => handleDelete(u.email)} className="bg-red-600 text-white rounded w-28 py-1 text-sm">Delete</button>
+                  {u.role === "judge" && judgeEvaluationCount(u.email) > 0 ? (
+                    <button
+                      disabled
+                      title={`This judge has evaluated ${judgeEvaluationCount(u.email)} project(s) and can't be deleted — their scores are part of the results. Block the account instead.`}
+                      className="bg-gray-300 text-gray-500 rounded w-28 py-1 text-sm cursor-not-allowed"
+                    >🔒 Evaluated</button>
+                  ) : (
+                    <button onClick={() => handleDelete(u.email)} className="bg-red-600 text-white rounded w-28 py-1 text-sm">Delete</button>
+                  )}
                 </div>
               </div>
             );
@@ -155,9 +165,13 @@ function ManageUsersPage() {
               <Field label="Bio" value={reviewing.bio} />
               <Field label="Experience" value={reviewing.experience} />
               <Field label="Reason" value={reviewing.reason} />
-              {reviewing.role === "organizer" && (
+              {["organizer", "judge", "mentor"].includes(reviewing.role) && (
                 <div>
                   <p className="font-bold text-[#1f3a68]">Assigned categories</p>
+                  <p className="text-xs text-gray-500">
+                    {reviewing.role === "organizer" ? "They can manage hackathons in these categories."
+                      : `They can only be assigned (as ${reviewing.role}) to hackathons in these categories${reviewing.role === "judge" ? " — and only judges here receive judging requests for them" : ""}. At least one is required.`}
+                  </p>
                   <div className="flex flex-wrap gap-2 mt-1">
                     {getCategories().map((c) => (
                       <button key={c} type="button"

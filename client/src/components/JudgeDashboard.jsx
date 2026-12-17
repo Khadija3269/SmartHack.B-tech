@@ -1,13 +1,20 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SidebarProfile } from "@/components/SidebarProfile";
 import { currentUser } from "@/lib/auth";
-import { evaluationFor, submissionsForJudge, refreshSubmissions, refreshAssignments, refreshEvaluations } from "@/lib/store";
+import { evaluationFor, submissionsForJudge, refreshSubmissions, refreshAssignments, refreshEvaluations, refreshHackathons, myPendingJudgeRequests } from "@/lib/store";
+import { JudgeRequests } from "@/components/JudgeRequests";
 
 function JudgeDashboardPage() {
   const navigate = useNavigate();
   const [items, setItems] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const reload = () => {
+    const data = submissionsForJudge();
+    setItems(Array.isArray(data) ? data : []);
+    setRequests(myPendingJudgeRequests());
+  };
 
   useEffect(() => {
     const user = currentUser();
@@ -16,10 +23,7 @@ function JudgeDashboardPage() {
       return;
     }
 
-    Promise.all([refreshSubmissions(), refreshAssignments(), refreshEvaluations()]).finally(() => {
-      const data = submissionsForJudge();
-      setItems(Array.isArray(data) ? data : []);
-    });
+    Promise.all([refreshSubmissions(), refreshAssignments(), refreshEvaluations(), refreshHackathons()]).finally(reload);
   }, [navigate]);
 
   return (
@@ -41,14 +45,16 @@ function JudgeDashboardPage() {
           </section>
 
           <main className="flex-1 max-w-4xl mx-auto w-full p-8">
+        <JudgeRequests requests={requests} onAnswered={reload} />
         <div className="rounded-xl border bg-white p-8 shadow-sm">
-          <h2 className="text-xl font-bold border-b pb-3 mb-5">
+          <h2 className="text-xl font-bold border-b pb-3 mb-5 flex items-center justify-between">
             Assigned Projects
+            <Link to="/certificates" className="text-sm font-semibold text-purple-700 underline">🎓 My certificates</Link>
           </h2>
 
           {items.length === 0 ? (
             <p className="text-gray-500 text-sm">
-              No assigned submissions yet. An admin must assign you to a hackathon, and participants must submit projects.
+              No assigned submissions yet. Accept a judging request for a hackathon, and its projects will appear here once participants submit them.
             </p>
           ) : (
             <ul className="space-y-3">

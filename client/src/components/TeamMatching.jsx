@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { currentUser } from "@/lib/auth";
 import { notifyDirect } from "@/lib/notifications";
-import { isJoined, refreshRegistrations, refreshUsers, teamMatchesFor } from "@/lib/store";
+import { inviteToTeam, isJoined, myTeamFor, refreshRegistrations, refreshTeamInvites, refreshTeams, refreshUsers, teamMatchesFor } from "@/lib/store";
 
 export function TeamMatching({ hackathon }) {
   const user = currentUser();
@@ -10,10 +10,11 @@ export function TeamMatching({ hackathon }) {
   const [matches, setMatches] = useState([]);
   const [invited, setInvited] = useState({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!canSee) { setLoading(false); return; }
-    Promise.all([refreshRegistrations(), refreshUsers()]).finally(() => {
+    Promise.all([refreshRegistrations(), refreshUsers(), refreshTeams(), refreshTeamInvites()]).finally(() => {
       setMatches(teamMatchesFor(hackathon.id));
       setLoading(false);
     });
@@ -22,15 +23,25 @@ export function TeamMatching({ hackathon }) {
 
   if (!canSee) return null;
 
-  const handleInvite = (candidate) => {
-    notifyDirect(
-      candidate.user.email,
-      "Team invite 🤝",
-      `${user.fullName || user.email} thinks you'd make a great teammate for "${hackathon.title}" and wants to team up!`,
-      `/hackathon-details/${hackathon.id}`,
-      "team_invite"
-    );
-    setInvited((m) => ({ ...m, [candidate.user.email]: true }));
+  // Sends a real team invite (by email) when you lead a team; otherwise explains what to do first.
+  const handleInvite = async (candidate) => {
+    setError("");
+    const team = myTeamFor(hackathon.id);
+    if (!team) return setError("Create a team first (see “Teams” above), then invite people to it.");
+    if (team.leaderEmail !== user.email.toLowerCase()) return setError("Only your team's leader can send invites.");
+    try {
+      await inviteToTeam(team.id, candidate.user.email);
+      notifyDirect(
+        candidate.user.email,
+        "Team invite 🤝",
+        `${user.fullName || user.email} invited you to join their team for "${hackathon.title}".`,
+        `/hackathon-details/${hackathon.id}`,
+        "team_invite"
+      );
+      setInvited((m) => ({ ...m, [candidate.user.email]: true }));
+    } catch (e) {
+      setError(e.message || "Could not send the invite.");
+    }
   };
 
   return (
@@ -40,6 +51,7 @@ export function TeamMatching({ hackathon }) {
         <span className="text-xs text-gray-500">{matches.length} joined</span>
       </div>
 
+      {error && <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-300 rounded px-3 py-2 mb-3">{error}</p>}
       {loading && <p className="text-sm text-gray-500 italic text-center py-4">Finding matches…</p>}
 
       {!loading && matches.length === 0 && (
@@ -89,7 +101,6 @@ export function TeamMatching({ hackathon }) {
             ))}
           </ul>
         </>
-      
       )}
     </div>
   );

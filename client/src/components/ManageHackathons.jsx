@@ -1,3 +1,4 @@
+import { TeamsOverview } from "@/components/TeamsOverview";
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -10,7 +11,10 @@ import {
   deleteAnnouncement,
   deleteHackathon,
   getCategories,
+  getHackathon,
+  hackathonProblems,
   isArchived,
+  judgeEvaluationCount,
   manageableHackathons,
   myCategories,
   publishCategoryAnnouncement,
@@ -22,11 +26,26 @@ import {
   refreshCategories,
   refreshHackathons,
   refreshAssignments,
+  refreshEvaluations,
+  refreshSubmissions,
+  refreshTeams,
+  refreshRegistrations,
   refreshMentorAssignments,
   refreshUsers,
   updateHackathon,
+  categoriesOf,
+  closingDateOf,
+  rankedJudgesFor,
+  autoAssignJudges,
+  specializationsOf,
+  judgeRequestsForHackathon,
+  eligibleMentorsFor,
+  sharedCategoriesWith,
 } from "@/lib/store";
 import { currentUser, getUsers } from "@/lib/auth";
+import { MAX_CATEGORIES, specializationMatches } from "@/lib/validation";
+import { StatusBadge } from "@/components/StatusBadge";
+import { CloseHackathonButton } from "@/components/CloseHackathonButton";
 import { AdLinkFields, AdLinkSummary, EMPTY_AD_LINK, adLinkError } from "@/components/AdCard";
 
 function ManageHackathonsPage() {
@@ -43,6 +62,7 @@ function ManageHackathonsPage() {
   const [flash, setFlash] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState(null);
+  const [editErrors, setEditErrors] = useState([]);
   const [announceOpenId, setAnnounceOpenId] = useState(null);
   const [announceDraft, setAnnounceDraft] = useState({ title: "", message: "", link: EMPTY_AD_LINK });
   const [, forceTick] = useState(0);
@@ -57,7 +77,7 @@ function ManageHackathonsPage() {
   useEffect(() => {
     if (!me) { navigate("/login"); return; }
     if (!["admin", "organizer"].includes(me.role)) { navigate("/"); return; }
-    Promise.all([refreshHackathons(), refreshAssignments(), refreshMentorAssignments(), refreshUsers(), refreshAnnouncements(), refreshCategories()])
+    Promise.all([refreshHackathons(), refreshAssignments(), refreshMentorAssignments(), refreshUsers(), refreshAnnouncements(), refreshCategories(), refreshEvaluations(), refreshSubmissions(), refreshTeams(), refreshRegistrations()])
       .finally(() => { refresh(); forceTick((t) => t + 1); });
   }, []);
 
@@ -67,28 +87,36 @@ function ManageHackathonsPage() {
   };
 
   const openEdit = (h) => {
+    setEditErrors([]);
     setEditingId(h.id);
     setEditDraft({
       title: h.title || "",
       theme: h.theme || "",
       category: h.category || "",
+      categories: categoriesOf(h),
       startDate: h.startDate || "",
       endDate: h.endDate || "",
       submissionDeadline: h.submissionDeadline || "",
+      closingDate: h.closingDate || "",
       timeline: (h.timeline && h.timeline.length ? h.timeline : [{ label: "", date: "" }]),
     });
   };
-  const cancelEdit = () => { setEditingId(null); setEditDraft(null); };
+  const cancelEdit = () => { setEditingId(null); setEditDraft(null); setEditErrors([]); };
   const saveEdit = (id) => {
     const patch = {
       ...editDraft,
+      categories: [editDraft.category, ...editDraft.categories.filter((c) => c !== editDraft.category)],
       timeline: editDraft.timeline.filter((r) => r.label.trim() || r.date),
     };
-    updateHackathon(id, patch);
-    setEditingId(null);
-    setEditDraft(null);
-    refresh();
-    showFlash("Hackathon updated.");
+    // Legacy hackathons without a closing date keep working until one is picked.
+    if (!patch.closingDate && !getHackathon(id)?.closingDate) delete patch.closingDate;
+    // Same date / time / clash rules as creating a hackathon (the server checks again).
+    const problems = hackathonProblems({ ...getHackathon(id), ...patch }, id);
+    if (problems.length) { setEditErrors(problems); return; }
+    setEditErrors([]);
+    updateHackathon(id, patch)
+      .then(() => { setEditingId(null); setEditDraft(null); refresh(); showFlash("Hackathon updated."); })
+      .catch((e) => { setEditErrors(e.errors?.length ? e.errors : [e.message || "Could not update the hackathon."]); refresh(); });
   };
   const updateTimelineRow = (i, field, value) => {
     setEditDraft((d) => ({ ...d, timeline: d.timeline.map((r, idx) => idx === i ? { ...r, [field]: value } : r) }));
@@ -142,8 +170,13 @@ function ManageHackathonsPage() {
   };
 
   const visible = items.filter(
-    (h) => (view === "archived") === isArchived(h) && (categoryFilter === "all" || h.category === categoryFilter)
+    (h) => (view === "archived") === isArchived(h) && (categoryFilter === "all" || categoriesOf(h).includes(categoryFilter))
   );
+  const handleAutoAssign = (h) => {
+    autoAssignJudges(h.id, 3)
+      .then((out) => { refresh(); forceTick((t) => t + 1); showFlash(out.message + (out.assigned?.length ? ` (${out.assigned.map((a) => a.name).join(", ")})` : "")); })
+      .catch((e) => showFlash(e.message || "Could not auto-assign judges."));
+  };
 
   return (
     <div className="min-h-screen bg-white">
@@ -239,16 +272,19 @@ function ManageHackathonsPage() {
             return (
               <div key={h.id} className="bg-[#cfe0f3] rounded-xl p-5 grid grid-cols-[1fr_240px] gap-5 items-center">
                 <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="bg-[#1f3a68] text-white text-xs font-semibold rounded-full px-2.5 py-0.5">{h.category || "Uncategorized"}</span>
-                    {archived && (
+                  <div className="flex flex-wrap items-center gap-2 mb-2">
+                    {(categoriesOf(h).length ? categoriesOf(h) : ["Uncategorized"]).map((c) => (
+                      <span key={c} className="bg-[#1f3a68] text-white text-xs font-semibold rounded-full px-2.5 py-0.5">{c}</span>
+                    ))}
+                    <StatusBadge hackathon={h} />
+                    {archived && h.archivedReason !== "closed" && h.archivedReason !== "ended" && (
                       <span className={`${h.archivedReason === "deleted" ? "bg-red-600" : "bg-gray-500"} text-white text-xs font-semibold rounded-full px-2.5 py-0.5`}>
-                        {h.archivedReason === "deleted" ? "Deleted" : h.archivedReason === "manual" ? "Archived" : "Ended"}
+                        {h.archivedReason === "deleted" ? "Deleted" : "Archived"}
                       </span>
                     )}
                     {archived && h.archivedAt && (
                       <span className="text-xs text-gray-600">
-                        {h.archivedReason === "deleted" ? "deleted" : "archived"} {new Date(h.archivedAt).toLocaleDateString()}{h.archivedBy ? ` by ${h.archivedBy}` : ""}
+                        {h.archivedReason === "deleted" ? "deleted" : h.archivedReason === "closed" ? "closed" : "archived"} {new Date(h.closedAt || h.archivedAt).toLocaleDateString()}{(h.closedBy || h.archivedBy) ? ` by ${h.closedBy || h.archivedBy}` : ""}
                       </span>
                     )}
                   </div>
@@ -260,6 +296,11 @@ function ManageHackathonsPage() {
                       <span className="font-semibold">Submission deadline:</span> {h.submissionDeadline}
                     </p>
                   )}
+                  <p className="text-xs text-gray-700 mt-1">
+                    <span className="font-semibold">Closing date:</span>{" "}
+                    {h.closingDate || <span className="italic">not set (uses the end date, {closingDateOf(h)})</span>}
+                    {h.closed && <span className="ml-1 text-purple-700 font-semibold">· closed, certificates issued</span>}
+                  </p>
                   {h.timeline?.length > 0 && (
                     <ul className="text-xs text-gray-700 mt-1 list-disc list-inside">
                       {h.timeline.map((t, i) => (
@@ -276,15 +317,14 @@ function ManageHackathonsPage() {
                     />
                   </div>
                   <p className="text-xs mt-2">
-                    <span className="font-semibold">Assigned judges:</span>{" "}
+                    <span className="font-semibold">Judges (accepted):</span>{" "}
                     {assignedJudges.length ? (
-                      <span className="text-green-700 font-semibold">
-                        {assignedJudges.map((j) => `${j.fullName} (${j.email})`).join(", ")}
-                      </span>
+                      <span className="text-green-700 font-semibold">{assignedJudges.map((j) => j.fullName).join(", ")}</span>
                     ) : (
-                      <span className="italic text-gray-600">none</span>
+                      <span className="italic text-gray-600">none yet</span>
                     )}
                   </p>
+                  <TeamsOverview hackathon={h} />
                   <p className="text-xs mt-1">
                     <span className="font-semibold">Assigned mentor:</span>{" "}
                     {assignedMentor ? (
@@ -301,24 +341,44 @@ function ManageHackathonsPage() {
                           onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })} />
                         <input className="border rounded px-2 py-1 text-sm" placeholder="Theme" value={editDraft.theme}
                           onChange={(e) => setEditDraft({ ...editDraft, theme: e.target.value })} />
-                        <label className="text-xs font-semibold self-center col-span-2">Category
+                        <label className="text-xs font-semibold self-center col-span-2">Main category
                           <select className="border rounded px-2 py-1 text-sm w-full" value={editDraft.category}
                             onChange={(e) => setEditDraft({ ...editDraft, category: e.target.value })}>
                             {(isAdminUser ? getCategories() : myCategories()).map((c) => <option key={c} value={c}>{c}</option>)}
                           </select>
                         </label>
+                        <div className="col-span-2 text-xs">
+                          <span className="font-semibold">Also in (up to {MAX_CATEGORIES} in total):</span>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {(isAdminUser ? getCategories() : myCategories()).filter((c) => c !== editDraft.category).map((c) => {
+                              const on = editDraft.categories.includes(c);
+                              const full = !on && new Set([editDraft.category, ...editDraft.categories]).size >= MAX_CATEGORIES;
+                              return (
+                                <button type="button" key={c} disabled={full}
+                                  onClick={() => setEditDraft({ ...editDraft, categories: on ? editDraft.categories.filter((x) => x !== c) : [...editDraft.categories, c] })}
+                                  className={`px-2 py-0.5 rounded-full border ${on ? "bg-[#5B8FCF] text-white border-[#5B8FCF]" : "bg-white"} disabled:opacity-40`}>
+                                  {on ? "✓ " : ""}{c}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                         <label className="text-xs font-semibold self-center">Start
                           <input type="date" className="border rounded px-2 py-1 text-sm w-full" value={editDraft.startDate}
                             onChange={(e) => setEditDraft({ ...editDraft, startDate: e.target.value })} />
                         </label>
                         <label className="text-xs font-semibold self-center">End
-                          <input type="date" className="border rounded px-2 py-1 text-sm w-full" value={editDraft.endDate}
+                          <input type="date" min={editDraft.startDate || undefined} className="border rounded px-2 py-1 text-sm w-full" value={editDraft.endDate}
                             onChange={(e) => setEditDraft({ ...editDraft, endDate: e.target.value })} />
                         </label>
                       </div>
                       <label className="text-xs font-semibold block">Submission deadline
-                        <input type="date" className="border rounded px-2 py-1 text-sm w-full" value={editDraft.submissionDeadline}
+                        <input type="date" min={editDraft.startDate || undefined} max={editDraft.endDate || undefined} className="border rounded px-2 py-1 text-sm w-full" value={editDraft.submissionDeadline}
                           onChange={(e) => setEditDraft({ ...editDraft, submissionDeadline: e.target.value })} />
+                      </label>
+                      <label className="text-xs font-semibold block">Closing date (when admins are asked to close it and issue certificates)
+                        <input type="date" min={editDraft.endDate || undefined} className="border rounded px-2 py-1 text-sm w-full" value={editDraft.closingDate}
+                          onChange={(e) => setEditDraft({ ...editDraft, closingDate: e.target.value })} />
                       </label>
                       <div>
                         <label className="text-xs font-semibold block mb-1">Timeline</label>
@@ -337,6 +397,11 @@ function ManageHackathonsPage() {
                           + Add milestone
                         </button>
                       </div>
+                      {editErrors.length > 0 && (
+                        <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700">
+                          <ul className="list-disc list-inside space-y-0.5">{editErrors.map((m, i) => <li key={i}>{m}</li>)}</ul>
+                        </div>
+                      )}
                       <div className="flex gap-2 justify-end">
                         <button onClick={cancelEdit} className="text-sm px-3 py-1 rounded border">Cancel</button>
                         <button onClick={() => saveEdit(h.id)} className="text-sm px-3 py-1 rounded bg-[#5B8FCF] text-white font-semibold">Save</button>
@@ -385,6 +450,14 @@ function ManageHackathonsPage() {
                   </div>
                 </div>
                 <div className="flex flex-col gap-2 items-end">
+                  {isAdminUser && (
+                    <CloseHackathonButton hackathon={h} className="w-32 py-1.5 text-sm" onClosed={() => { refresh(); forceTick((t) => t + 1); }} />
+                  )}
+                  {h.closed ? (
+                    <p className="text-xs text-purple-800 bg-purple-50 border border-purple-200 rounded px-2 py-1 w-full text-center">
+                      🔒 Closed — locked for good. Certificates were issued.
+                    </p>
+                  ) : (<>
                   <button
                     onClick={() => openEdit(h)}
                     className="bg-[#5B8FCF] text-white rounded w-32 py-1.5 font-semibold"
@@ -401,71 +474,126 @@ function ManageHackathonsPage() {
                       title="Moves the hackathon to the archive — nothing is permanently erased"
                     >Delete</button>
                   )}
+                  </>)}
                   <div className="flex flex-col gap-1 mt-1 w-full">
-                    <label className="text-xs font-semibold">Assign judges (multiple):</label>
-                    <select
-                      value=""
-                      onChange={(e) => {
-                        const email = e.target.value;
-                        if (!email) return;
-                        addJudge(h.id, email);
+                    <label className="text-xs font-semibold">Request judges <span className="font-normal">(judges in {categoriesOf(h).join(", ") || "its categories"} only)</span>:</label>
+                    {(() => {
+                      const requests = judgeRequestsForHackathon(h.id);
+                      const statusOf_ = (email) => requests.find((a) => (a.judgeEmail || "").toLowerCase() === email.toLowerCase())?.status;
+                      const options = rankedJudgesFor(h.id).filter((r) => { const st = statusOf_(r.user.email); return !st || st === "declined"; });
+                      const nameOf = (email) => judges.find((j) => j.email.toLowerCase() === (email || "").toLowerCase())?.fullName || email;
+                      const ask = (email) => {
+                        addJudge(h.id, email)
+                          .then(() => { refresh(); forceTick((t) => t + 1); showFlash(`Judging request sent to ${nameOf(email)} for "${h.title}". They'll be notified to accept or decline.`); })
+                          .catch((e) => { refresh(); forceTick((t) => t + 1); showFlash(e.message || "Could not send the request."); });
                         refresh();
-                        const picked = judges.find((j) => j.email.toLowerCase() === email);
-                        showFlash(`Added ${picked?.fullName || email} to "${h.title}".`);
-                      }}
-                      disabled={judges.length === 0}
-                      className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
-                    >
-                      <option value="">— add a judge —</option>
-                      {judges
-                        .filter((j) => !assignedEmails.includes(j.email.toLowerCase()))
-                        .map((j) => (
-                          <option key={j.email} value={j.email.toLowerCase()}>
-                            {j.fullName} ({j.email})
-                          </option>
-                        ))}
-                    </select>
-                    {assignedJudges.length > 0 && (
-                      <ul className="mt-1 space-y-1">
-                        {assignedJudges.map((j) => (
-                          <li key={j.email} className="flex items-center justify-between bg-white rounded px-2 py-1 text-xs">
-                            <span>{j.fullName}</span>
-                            <button
-                              onClick={() => {
-                                removeJudge(h.id, j.email);
-                                refresh();
-                                showFlash(`Removed ${j.fullName} from "${h.title}".`);
-                              }}
-                              className="text-red-600 font-bold ml-2"
-                              title="Remove"
-                            >×</button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                      };
+                      const remove = (a, verb) => {
+                        removeJudge(h.id, a.judgeEmail)
+                          .then(() => { refresh(); forceTick((t) => t + 1); showFlash(`${verb} ${nameOf(a.judgeEmail)} for "${h.title}".`); })
+                          .catch((e) => { refresh(); showFlash(e.message || "Could not update the judge."); });
+                        refresh();
+                      };
+                      return (
+                        <>
+                          <select
+                            value=""
+                            onChange={(e) => e.target.value && ask(e.target.value)}
+                            disabled={!options.length || archived}
+                            className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
+                            aria-label={`Request a judge for ${h.title}`}
+                          >
+                            <option value="">{options.length ? "— send a request to a judge —" : "— no available judges in this category —"}</option>
+                            {options.map((r) => (
+                              <option key={r.user.email} value={r.user.email.toLowerCase()}>
+                                {r.user.fullName} — {r.categories.join(", ")}{r.matches.length ? ` · ★ ${r.matches.join(", ")}` : ""} · {r.load} active{statusOf_(r.user.email) === "declined" ? " · declined before (ask again)" : ""}
+                              </option>
+                            ))}
+                          </select>
+                          {!options.length && !archived && (
+                            <p className="text-[11px] text-gray-600">
+                              No other active judges are assigned to {categoriesOf(h).join(", ")}. {isAdminUser ? <>Assign judges to it in <Link to="/manage-users" className="underline">Manage Users</Link>.</> : "Ask an admin to assign judges to this category."}
+                            </p>
+                          )}
+                          {!archived && options.length > 0 && (
+                            <button onClick={() => handleAutoAssign(h)} className="text-xs font-semibold text-[#1f3a68] underline text-left"
+                              title="Sends requests to up to 3 active judges in this hackathon's categories, preferring those with fewer assignments">
+                              ⚡ Send requests automatically
+                            </button>
+                          )}
+                          {requests.length > 0 && (
+                            <ul className="mt-1 space-y-1">
+                              {requests.map((a) => {
+                                const scored = judgeEvaluationCount(a.judgeEmail, h.id);
+                                const st = a.status || "accepted";
+                                return (
+                                  <li key={a.id} className="bg-white rounded px-2 py-1 text-xs">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span>
+                                        {nameOf(a.judgeEmail)}{" "}
+                                        {st === "accepted" && <span className="text-green-700 font-semibold">✅ accepted</span>}
+                                        {st === "pending" && <span className="text-amber-700 font-semibold">⏳ awaiting answer</span>}
+                                        {st === "declined" && <span className="text-red-700 font-semibold">❌ declined</span>}
+                                        {scored > 0 && <span className="ml-1 text-green-700">· scored {scored}</span>}
+                                      </span>
+                                      {scored > 0 ? (
+                                        <span className="text-gray-400 cursor-not-allowed" title="This judge has already evaluated projects here, so they can't be removed." aria-label="Can't remove: judge has already evaluated">🔒</span>
+                                      ) : (
+                                        <span className="flex items-center gap-2">
+                                          {st === "declined" && !archived && (
+                                            <button onClick={() => ask(a.judgeEmail)} className="text-[#1f3a68] underline">Ask again</button>
+                                          )}
+                                          <button onClick={() => remove(a, st === "pending" ? "Cancelled the request to" : "Removed")}
+                                            className="text-red-600 font-bold" title={st === "pending" ? "Cancel request" : "Remove"}
+                                            aria-label={st === "pending" ? `Cancel request to ${nameOf(a.judgeEmail)}` : `Remove ${nameOf(a.judgeEmail)}`}>×</button>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {st === "declined" && a.declineReason && <p className="text-red-800 mt-0.5">Reason: “{a.declineReason}”</p>}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="flex flex-col gap-1 w-full">
                     <label className="text-xs font-semibold">Assign mentor:</label>
                     <select
                       value={assignedMentorEmail.toLowerCase()}
                       onChange={(e) => {
-                        assignMentor(h.id, e.target.value);
+                        const value = e.target.value;
+                        const picked = mentors.find((m) => m.email.toLowerCase() === value);
+                        assignMentor(h.id, value)
+                          .then(() => { refresh(); forceTick((t) => t + 1); })
+                          .catch((err) => { refresh(); forceTick((t) => t + 1); showFlash(err.message || "Could not assign the mentor."); });
                         refresh();
-                        const picked = mentors.find((m) => m.email.toLowerCase() === e.target.value);
-                        showFlash(e.target.value
-                            ? `Assigned ${picked?.fullName || e.target.value} for "${h.title}".`
+                        showFlash(value
+                            ? `Assigned ${picked?.fullName || value} for "${h.title}".`
                             : `Cleared mentor for "${h.title}".`, );
                       }}
-                      disabled={mentors.length === 0}
+                      disabled={archived}
                       className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
+                      aria-label={`Assign a mentor for ${h.title}`}
                     >
                       <option value="">— none —</option>
-                      {mentors.map((m) => (
-                        <option key={m.email} value={m.email.toLowerCase()}>
-                          {m.fullName} ({m.email})
-                        </option>
-                      ))}
+                      {assignedMentor && !eligibleMentorsFor(h.id).some((m) => m.email.toLowerCase() === assignedMentorEmail.toLowerCase()) && (
+                        <option value={assignedMentorEmail.toLowerCase()}>{assignedMentor.fullName} (outside this category)</option>
+                      )}
+                      {eligibleMentorsFor(h.id).map((m) => {
+                        const match = specializationMatches(specializationsOf(m.email), h);
+                        return (
+                          <option key={m.email} value={m.email.toLowerCase()}>
+                            {m.fullName} — {sharedCategoriesWith(m, h).join(", ")}{match.length ? ` · ★ ${match.join(", ")}` : ""}
+                          </option>
+                        );
+                      })}
                     </select>
+                    {!eligibleMentorsFor(h.id).length && !archived && (
+                      <p className="text-[11px] text-gray-600">No active mentors are assigned to {categoriesOf(h).join(", ")} yet.</p>
+                    )}
                   </div>
                 </div>
               </div>

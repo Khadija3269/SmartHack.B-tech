@@ -47,6 +47,8 @@ function RegisterPage() {
   const [cvName, setCvName] = useState("");
   const [cvData, setCvData] = useState("");
   const [categories, setCategories] = useState([]);
+  const [specializations, setSpecializations] = useState("");
+  const specList = () => specializations.split(",").map((s) => s.trim()).filter(Boolean);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -78,8 +80,10 @@ function RegisterPage() {
         return setError("Please fill in your bio, experience and reason.");
       if (!cvData) return setError("Please upload your CV (PDF / DOC).");
     }
-    if (role === "organizer" && categories.length === 0)
-      return setError("Please select at least one category you will organize.");
+    if (["organizer", "judge", "mentor"].includes(role) && categories.length === 0)
+      return setError(role === "organizer"
+        ? "Please select at least one category you will organize."
+        : `Please select at least one category you will ${role === "judge" ? "judge" : "mentor"}.`);
 
     setSubmitting(true);
     try {
@@ -88,7 +92,8 @@ function RegisterPage() {
         bio: isPro ? bio : "", experience: isPro ? experience : "",
         reason: isPro ? reason : "", cvName: isPro ? cvName : "",
         cvData: isPro ? cvData : "",
-        categories: role === "organizer" ? categories : [],
+        categories: ["organizer", "judge", "mentor"].includes(role) ? categories : [],
+        specializations: ["judge", "mentor"].includes(role) ? specList() : [],
       });
       if (isPro) {
         const reviewer = role === "admin" ? "an existing admin" : "an admin";
@@ -199,9 +204,21 @@ function RegisterPage() {
                   </label>
                   <textarea rows={2} className={textareaClass} value={reason} onChange={(e) => setReason(e.target.value)} />
                 </div>
-                {role === "organizer" && (
+                {["judge", "mentor"].includes(role) && (
                   <div>
-                    <label className={labelClass}>{t("Categories you will organize (pick at least one)")}</label>
+                    <label className={labelClass} htmlFor="reg-specs">
+                      {t("Areas of expertise (optional)")}
+                    </label>
+                    <input id="reg-specs" className={textareaClass} value={specializations} onChange={(e) => setSpecializations(e.target.value)}
+                      placeholder={t("Comma-separated, e.g. NLP, UX research, cloud security")} />
+                    <p className="text-white/70 text-[10px] mt-1">{t("Extra detail shown to organizers. You can change it later in Settings.")}</p>
+                  </div>
+                )}
+                {["organizer", "judge", "mentor"].includes(role) && (
+                  <div>
+                    <label className={labelClass}>{role === "organizer"
+                      ? t("Categories you will organize (pick at least one)")
+                      : role === "judge" ? t("Categories you will judge (pick at least one)") : t("Categories you will mentor (pick at least one)")}</label>
                     <div className="flex flex-wrap gap-2">
                       {getCategories().map((c) => (
                         <button
@@ -217,7 +234,9 @@ function RegisterPage() {
                         </button>
                       ))}
                     </div>
-                    <p className="text-white/70 text-[10px] mt-1">{t("You will only be able to manage hackathons in these categories. An admin can change this later.")}</p>
+                    <p className="text-white/70 text-[10px] mt-1">{role === "organizer"
+                      ? t("You will only be able to manage hackathons in these categories. An admin can change this later.")
+                      : t("You can only be assigned to hackathons in these categories. An admin can change this later.")}</p>
                   </div>
                 )}
                 <div>

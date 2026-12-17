@@ -5,6 +5,7 @@ import { useEffect, useState, useRef } from "react";
 import { currentUser, dashboardPathFor, logout } from "@/lib/auth";
 import {
   getNotifications,
+  syncServerNotifications,
   getUnreadCount,
   markAllRead,
   markRead,
@@ -33,6 +34,10 @@ export function SiteHeader({ active }) {
     if (!email) return;
     setNotifications(getNotifications(email));
     setUnread(getUnreadCount(email));
+    // Pull server-side notifications (closing dates, certificates, mentor files…) in the background.
+    syncServerNotifications(email).then((changed) => {
+      if (changed) { setNotifications(getNotifications(email)); setUnread(getUnreadCount(email)); }
+    });
   };
 
   useEffect(() => {
@@ -146,6 +151,11 @@ export function SiteHeader({ active }) {
           {/* Hackathons */}
           <Link to="/hackathons" className={linkClass("hackathons")}>
             {t("Hackathons")}
+          </Link>
+
+          {/* Calendar */}
+          <Link to="/calendar" className={linkClass("calendar")}>
+            {t("Calendar")}
           </Link>
 
           {/* History - Only after login */}

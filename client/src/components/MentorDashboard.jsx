@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SidebarProfile } from "@/components/SidebarProfile";
 import { currentUser } from "@/lib/auth";
-import { hackathonsForMentor, refreshMentorAssignments, refreshHackathons } from "@/lib/store";
+import { hackathonsForMentor, refreshMentorAssignments, refreshHackathons, refreshUsers, specializationsOf, userCategoriesOf } from "@/lib/store";
+import { StatusBadge } from "@/components/StatusBadge";
 import {
   getNotifications,
   markRead,
@@ -23,7 +24,7 @@ function MentorDashboard() {
   };
 
   const refresh = () => {
-    Promise.all([refreshHackathons(), refreshMentorAssignments()]).finally(() => {
+    Promise.all([refreshHackathons(), refreshMentorAssignments(), refreshUsers()]).finally(() => {
       setItems(hackathonsForMentor());
     });
     refreshNotifs();
@@ -95,6 +96,16 @@ function MentorDashboard() {
             {/* MY HACKATHONS — hackathons this mentor has been assigned to by an organizer */}
             {activeTab === "My Hackathons" && (
               <div className="space-y-4">
+                <div className="rounded-lg bg-[#eef4fb] border border-[#5B8FCF]/30 px-4 py-2 text-sm flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <span className="font-semibold">Your categories:</span>{" "}
+                    {userCategoriesOf(user?.email).length ? userCategoriesOf(user?.email).join(", ") : <em className="text-gray-500">none yet — ask an admin to assign you a category</em>}
+                  </span>
+                  <span className="flex gap-3">
+                    <Link to="/settings" className="text-[#1f3a68] font-semibold underline">Edit</Link>
+                    <Link to="/certificates" className="text-[#1f3a68] font-semibold underline">🎓 My certificates</Link>
+                  </span>
+                </div>
                 {items.length === 0 && (
                   <div className="text-center text-gray-500 py-10">
                     You haven't been assigned to any hackathons yet. An organizer needs to assign
@@ -103,7 +114,10 @@ function MentorDashboard() {
                 )}
                 {items.map((h) => (
                   <div key={h.id} className="border border-gray-300 rounded-lg p-5 bg-white">
-                    <h3 className="font-bold text-base mb-2">{h.title}</h3>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      <h3 className="font-bold text-base">{h.title}</h3>
+                      <StatusBadge hackathon={h} />
+                    </div>
                     <p className="text-sm mb-1">
                       <span className="font-semibold">Status:</span>{" "}
                       <span className="font-semibold text-green-600">Assigned as mentor</span>
@@ -119,6 +133,12 @@ function MentorDashboard() {
                         className="bg-black text-white text-xs font-semibold rounded px-4 py-2"
                       >
                         View Details &amp; Answer Q&amp;A
+                      </Link>
+                      <Link
+                        to={`/mentor-resources/${h.id}`}
+                        className="bg-[#5B8FCF] text-white text-xs font-semibold rounded px-4 py-2"
+                      >
+                        📎 Messages, files &amp; videos
                       </Link>
                     </div>
                   </div>

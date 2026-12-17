@@ -104,7 +104,7 @@ function ManageCategoriesPage() {
 
         <div className="space-y-3">
           {categories.map((c) => {
-            const used = hackathons.filter((h) => h.category === c.name);
+            const used = hackathons.filter((h) => h.category === c.name || (h.categories || []).includes(c.name));
             const activeCount = used.filter((h) => !isArchived(h)).length;
             const orgs = organizers.filter((u) => (u.categories || []).includes(c.name));
             const editing = editingId === c.id;

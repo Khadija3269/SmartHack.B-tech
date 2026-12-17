@@ -1,7 +1,15 @@
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
-import {evaluateSubmission, evaluationFor, getHackathon, getScoringCriteria, getSubmissions, refreshScoringCriteria } from "@/lib/store";
+import {
+  evaluateSubmission,
+  evaluationFor,
+  getHackathon,
+  getScoringCriteria,
+  getSubmissions,
+  refreshEvaluations,
+  refreshScoringCriteria,
+} from "@/lib/store";
 
 const FALLBACK_DEFAULTS = [
   { id: "innovation",    name: "Innovation",    weight: 5, description: "Originality and creativity of the idea." },
@@ -21,9 +29,10 @@ function EvaluationPage() {
   const [error, setError] = useState("");
   const [readonly, setReadonly] = useState(false);
   const [loadingCriteria, setLoadingCriteria] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    refreshScoringCriteria().finally(() => {
+    Promise.all([refreshScoringCriteria(), refreshEvaluations()]).finally(() => {
       const c = getScoringCriteria();
       const finalCriteria = c.length ? c : FALLBACK_DEFAULTS;
       setCriteria(finalCriteria);
@@ -58,7 +67,7 @@ function EvaluationPage() {
     });
   }, [submissionId]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!sub) return;
     const missing = criteria.some((c) => scores[c.id] === "" || scores[c.id] == null);
@@ -66,6 +75,12 @@ function EvaluationPage() {
       setError("⚠️ All fields are required.");
       return;
     }
+    const outOfRange = criteria.find((c) => Number(scores[c.id]) < 0 || Number(scores[c.id]) > c.weight);
+    if (outOfRange) {
+      setError(`⚠️ ${outOfRange.name} must be between 0 and ${outOfRange.weight}.`);
+      return;
+    }
+    if (!confirm("Submit this evaluation? Evaluations are final and can't be changed or removed afterwards.")) return;
     setError("");
 
     const payload = {
@@ -77,8 +92,15 @@ function EvaluationPage() {
       design: scores.design ?? 0,
       functionality: scores.functionality ?? 0,
     };
-    evaluateSubmission(payload);
-    navigate("/evaluation-submitted");
+    setSaving(true);
+    try {
+      await evaluateSubmission(payload);
+      navigate("/evaluation-submitted");
+    } catch (err) {
+      setError(`⚠️ ${err.message || "Could not save the evaluation."}`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const hack = sub ? getHackathon(sub.hackathonId) : null;
@@ -165,8 +187,8 @@ function EvaluationPage() {
 
                 {!readonly && (
                   <div className="flex justify-end mt-4">
-                    <button type="submit" className="bg-[#5B8FCF] text-white font-semibold rounded-md px-6 py-2.5 hover:opacity-90">
-                      Submit
+                    <button type="submit" disabled={saving} className="bg-[#5B8FCF] text-white font-semibold rounded-md px-6 py-2.5 hover:opacity-90 disabled:opacity-60">
+                      {saving ? "Saving…" : "Submit"}
                     </button>
                   </div>
                 )}

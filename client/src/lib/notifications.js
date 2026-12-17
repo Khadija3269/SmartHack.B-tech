@@ -11,6 +11,8 @@
 //  5. deliverTo() checks prefs THEN dismissed before adding to the inbox.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { api } from "./api";
+
 const PREFS_PREFIX     = "smarthack_notif_prefs_";
 const INBOX_PREFIX     = "smarthack_notifications_";
 const DISMISSED_PREFIX = "smarthack_notif_dismissed_";
@@ -24,6 +26,7 @@ const DEFAULT_PREFS = {
 };
 
 // ── Prefs (per user) ──────────────────────────────────────────────────────────
+
 export function getNotifPrefs(email) {
   if (!email) return { ...DEFAULT_PREFS };
   try {
@@ -243,4 +246,26 @@ export function notifyTest(email, prefKey) {
     ...spec,
   }, prefKey);
   return getNotifications(email).length > before;
+}
+
+
+// ── Server notifications ─────────────────────────────────────────────────────
+// Events that happen on the server (closing dates, certificates, mentor files, assignments…)
+// are stored in MongoDB. This copies new ones into the local inbox; dismissing still works
+// per browser, and an id that was dismissed is never re-added.
+let lastSync = 0;
+export async function syncServerNotifications(email) {
+  if (!email || Date.now() - lastSync < 8000) return false;
+  lastSync = Date.now();
+  try {
+    const list = await api.get("/api/notifications");
+    const before = getNotifications(email).length;
+    // Oldest first so the newest ends up on top of the inbox.
+    [...(list || [])].reverse().forEach((n) => deliverTo(email, {
+      id: `srv-${n.id}`, type: n.type, title: n.title, message: n.message, link: n.link,
+    }, null));
+    return getNotifications(email).length !== before;
+  } catch {
+    return false;
+  }
 }

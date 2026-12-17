@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { currentUser } from "@/lib/auth";
-import { getCategories, getHackathons, isArchived, refreshCategories, refreshHackathons } from "@/lib/store";
+import { getCategories, getHackathons, isArchived, refreshCategories, refreshHackathons, categoriesOf } from "@/lib/store";
 
 // Read-only list of hackathons that have ended (or were archived manually).
 function ArchivePage() {
@@ -24,8 +24,8 @@ function ArchivePage() {
   const q = query.trim().toLowerCase();
   const filtered = items.filter(
     (h) =>
-      (category === "all" || h.category === category) &&
-      (!q || [h.title, h.theme, h.location, h.category].filter(Boolean).some((v) => v.toLowerCase().includes(q)))
+      (category === "all" || categoriesOf(h).includes(category)) &&
+      (!q || [h.title, h.theme, h.location, ...categoriesOf(h)].filter(Boolean).some((v) => v.toLowerCase().includes(q)))
   );
   const user = currentUser();
 

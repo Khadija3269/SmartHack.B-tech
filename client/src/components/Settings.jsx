@@ -1,8 +1,9 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
+import { getAvatar, moveAvatar, removeAvatar, setAvatar } from "@/lib/avatar";
 import { currentUser, logout, updateProfile, changePassword } from "@/lib/auth";
-import { deleteUser } from "@/lib/store";
+import { deleteUser, userCategoriesOf } from "@/lib/store";
 import { usePreferences } from "@/lib/preferences";
 
 function SettingsPage() {
@@ -83,9 +84,9 @@ function ProfileTab({
   const [skills, setSkills] = useState((user.skills || []).join(", "));
   const [editingInterests, setEditingInterests] = useState(false);
   const [interests, setInterests] = useState((user.interests || []).join(", "));
-  const [picture, setPicture] = useState(
-    localStorage.getItem(`smarthack_avatar_${user.email}`),
-  );
+  const [editingSpecs, setEditingSpecs] = useState(false);
+  const [specs, setSpecs] = useState((user.specializations || []).join(", "));
+  const [picture, setPicture] = useState(getAvatar(user.email));
   const [msg, setMsg] = useState(null);
 
   const flash = (m) => {
@@ -113,13 +114,9 @@ function ProfileTab({
     const newEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) return flash("Invalid email.");
     if (newEmail === user.email) return setEditingEmail(false);
-    const avatar = localStorage.getItem(`smarthack_avatar_${user.email}`);
     try {
       const next = await updateProfile(user.email, { email: newEmail });
-      if (avatar) {
-        localStorage.setItem(`smarthack_avatar_${newEmail}`, avatar);
-        localStorage.removeItem(`smarthack_avatar_${user.email}`);
-      }
+      moveAvatar(user.email, newEmail); // the picture follows the new email
       setUser(next);
       setEditingEmail(false);
       flash("✓ Email updated");
@@ -156,6 +153,16 @@ function ProfileTab({
     } catch (e) { flash(e.message); }
   };
 
+  const saveSpecs = async () => {
+    try {
+      const next = await updateProfile(user.email, { specializations: csvToList(specs) });
+      setUser(next);
+      setSpecs((next.specializations || []).join(", "));
+      setEditingSpecs(false);
+      flash("✓ Specializations updated");
+    } catch (e) { flash(e.message); }
+  };
+
   const onPickFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -163,7 +170,7 @@ function ProfileTab({
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result);
-      localStorage.setItem(`smarthack_avatar_${user.email}`, dataUrl);
+      if (!setAvatar(user.email, dataUrl)) return flash("Couldn't save the picture — try a smaller image.");
       setPicture(dataUrl);
       flash("✓ Picture updated");
     };
@@ -171,16 +178,21 @@ function ProfileTab({
   };
 
   const removePicture = () => {
-    localStorage.removeItem(`smarthack_avatar_${user.email}`);
+    removeAvatar(user.email);
     setPicture(null);
     flash("Picture removed");
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!confirm("Permanently delete your account? This cannot be undone.")) return;
-    deleteUser(user.email);
+    try {
+      await deleteUser(user.email);
+    } catch (e) {
+      alert(e.message || "Could not delete your account.");
+      return; // e.g. a judge who has already scored projects — stay signed in
+    }
     localStorage.removeItem("smarthack_session");
-    localStorage.removeItem(`smarthack_avatar_${user.email}`);
+    removeAvatar(user.email);
     navigate("/");
   };
 
@@ -263,6 +275,35 @@ function ProfileTab({
           <InlineChangePassword userEmail={user.email} flash={flash} />
         </Row>
       </div>
+
+      {["judge", "mentor"].includes(user.role) && (
+        <>
+          <h3 className="text-xl font-bold mt-8 mb-1">Categories &amp; expertise</h3>
+          <p className="text-sm text-gray-500 mb-4">
+            You can only be assigned to hackathons in your categories (an admin manages them). Your expertise is optional extra detail for organizers — separate entries with commas.
+          </p>
+          <div className="divide-y border-y">
+            <Row label="Categories">
+              <span>{(userCategoriesOf(user.email).length ? userCategoriesOf(user.email) : user.categories || []).join(", ") || <span className="text-red-600 italic">none yet — ask an admin to assign you a category</span>}</span>
+            </Row>
+            <Row label="Expertise">
+              {editingSpecs ? (
+                <div className="flex gap-2 flex-1">
+                  <input value={specs} onChange={(e) => setSpecs(e.target.value)} placeholder="e.g. AI, Web, Cybersecurity"
+                    className="border px-3 py-1 rounded flex-1" aria-label="Specializations" />
+                  <button onClick={saveSpecs} className="bg-[#5B8FCF] text-white px-3 py-1 rounded text-sm">Save</button>
+                  <button onClick={() => { setSpecs((user.specializations || []).join(", ")); setEditingSpecs(false); }} className="text-xs text-gray-500 underline">Cancel</button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <span>{(user.specializations || []).length ? user.specializations.join(", ") : <span className="text-gray-400 italic">none yet</span>}</span>
+                  <button onClick={() => setEditingSpecs(true)} className="text-xs text-[#5B8FCF] underline">Edit</button>
+                </div>
+              )}
+            </Row>
+          </div>
+        </>
+      )}
 
       {user.role === "participant" && (
         <>
@@ -649,7 +690,6 @@ function FeedbackTab() {
       {done && <p className="text-green-600 text-sm text-center mt-3">✓ Thanks for your feedback!</p>}
     </div>
   );
-  
 }
 
 

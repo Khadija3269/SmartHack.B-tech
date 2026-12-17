@@ -20,6 +20,10 @@ const UserSchema = new mongoose.Schema({
   // Organizers only: the hackathon categories this organizer manages.
   categories: { type: [String], default: [] },
 
+  // Judges & mentors: areas of expertise, matched against hackathon categories/themes
+  // when assigning judges (Member 2 — Judge Specialization).
+  specializations: { type: [String], default: [] },
+
   // Used by the team-matching recommendation system (participants only)
   skills:    { type: [String], default: [] },
   interests: { type: [String], default: [] },

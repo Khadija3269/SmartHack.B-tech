@@ -61,6 +61,26 @@ function OrganizerDashboard() {
             <span className="flex items-center gap-3 font-medium"><span className="text-lg">🛠️</span> Manage Hackathons</span>
             <span className="text-gray-400 text-xl">›</span>
           </Link>
+          <Link to="/team-search" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-medium"><span className="text-lg">🔎</span> Search Teams</span>
+            <span className="text-gray-400 text-xl">›</span>
+          </Link>
+          <Link to="/judges-mentors" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-medium"><span className="text-lg">🏷️</span> Judges &amp; Mentors by Category</span>
+            <span className="text-gray-400 text-xl">›</span>
+          </Link>
+          <Link to="/judge-assignments" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-medium"><span className="text-lg">⚖️</span> Judge Assignments</span>
+            <span className="text-gray-400 text-xl">›</span>
+          </Link>
+          <Link to="/mentor-assignments" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-medium"><span className="text-lg">🧑‍🏫</span> Mentor Assignments</span>
+            <span className="text-gray-400 text-xl">›</span>
+          </Link>
+          <Link to="/certificates" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-medium"><span className="text-lg">🎓</span> My Certificates</span>
+            <span className="text-gray-400 text-xl">›</span>
+          </Link>
           <Link to="/archive" className="flex items-center justify-between p-5 hover:bg-gray-50">
             <span className="flex items-center gap-3 font-medium"><span className="text-lg">🗄️</span> Archived Hackathons</span>
             <span className="text-gray-400 text-xl">›</span>

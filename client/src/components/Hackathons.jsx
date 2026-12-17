@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { usePreferences } from "@/lib/preferences";
-import { getCategories, getHackathons, isArchived } from "@/lib/store";
+import { getCategories, getHackathons, isArchived, categoriesOf } from "@/lib/store";
 
 function HackathonsPage() {
   const { t } = usePreferences();
@@ -24,10 +24,10 @@ function HackathonsPage() {
 
   const q = query.trim().toLowerCase();
 
-  const byCategory = category === "all" ? items : items.filter((h) => h.category === category);
+  const byCategory = category === "all" ? items : items.filter((h) => categoriesOf(h).includes(category));
   const filtered = q
     ? byCategory.filter((h) =>
-        [h.title, h.theme, h.location, h.category, h.description]
+        [h.title, h.theme, h.location, ...categoriesOf(h), h.description]
           .filter(Boolean)
           .some((v) => v.toLowerCase().includes(q))
       )
@@ -48,6 +48,10 @@ function HackathonsPage() {
       <div className="text-center -mt-4 mb-6">
         <Link to="/leaderboard" className="text-sm font-semibold text-[#1f3a68] underline">
           🏆 {t("View Leaderboard")} →
+        </Link>
+        <span className="mx-3 text-gray-400">|</span>
+        <Link to="/calendar" className="text-sm font-semibold text-[#1f3a68] underline">
+          📅 {t("Calendar view")} →
         </Link>
         <span className="mx-3 text-gray-400">|</span>
         <Link to="/archive" className="text-sm font-semibold text-[#1f3a68] underline">

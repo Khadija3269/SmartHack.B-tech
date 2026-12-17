@@ -1,11 +1,13 @@
+
 import { Link, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
+import { usePreferences } from "@/lib/preferences";
 import { dashboardPathFor, login } from "@/lib/auth";
 import authSide from "@/assets/auth-side.png";
 
-
 function LoginPage() {
+  const { t } = usePreferences();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -23,7 +25,7 @@ function LoginPage() {
       setError(err instanceof Error ? err.message : "Login failed.");
     }
   };
-  
+
   const inputClass = "w-full px-4 py-3 rounded-full bg-[#1f3a68] text-white placeholder-white/60 outline-none";
 
   return (
@@ -37,28 +39,29 @@ function LoginPage() {
         <div className="bg-[#5B8FCF] flex items-center justify-center p-8 md:rounded-l-[40%] relative">
           <Link to="/" className="absolute right-6 top-6 text-white text-2xl">←</Link>
           <form onSubmit={handleSubmit} className="w-full max-w-sm">
-            <h1 className="text-4xl font-bold text-white text-center mb-8">Login</h1>
+            <h1 className="text-4xl font-bold text-white text-center mb-8">{t("Login")}</h1>
 
-            <label className="block text-white mb-1.5">Email</label>
-            <input type="email" placeholder="Enter your email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass + " mb-4"} />
+            <label className="block text-white mb-1.5">{t("Email")}</label>
+            <input type="email" placeholder={t("Enter your email")} value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass + " mb-4"} />
 
-            <label className="block text-white mb-1.5">Password</label>
-            <input type="password" placeholder="Enter your password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} />
+            <label className="block text-white mb-1.5">{t("Password")}</label>
+            <input type="password" placeholder={t("Enter your password")} value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} />
 
             <div className="text-right mt-2">
-              <Link to="/recover-password" className="text-white text-sm underline">Forget Password?</Link>
+              <Link to="/recover-password" className="text-white text-sm underline">{t("Forget Password?")}</Link>
             </div>
 
-            {error && <p className="text-red-100 text-sm text-center mt-3">⚠️ {error}</p>}
+            {error && <p className="text-red-100 text-sm text-center mt-3">⚠️ {t(error.replace("⚠️ ", ""))}</p>}
 
             <div className="flex justify-center mt-6">
               <button type="submit" className="bg-[#cfe0f3] text-[#1f3a68] font-bold rounded-full px-12 py-2.5 hover:opacity-90 text-lg">
-                Login
+                {t("Login")}
               </button>
             </div>
+
             <div className="text-white text-sm text-center mt-6">
-              Already have an account?{" "}
-              <Link to="/register" className="underline font-semibold">Register now</Link>
+              {t("Already have an account?")}{" "}
+              <Link to="/register" className="underline font-semibold">{t("Register now")}</Link>
             </div>
           </form>
         </div>
@@ -66,6 +69,5 @@ function LoginPage() {
     </div>
   );
 }
-
 
 export default LoginPage;

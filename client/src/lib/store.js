@@ -12,6 +12,22 @@ import {
   notifyUserRegistered,
 } from "./notifications";
 
+import {
+  deadlinePassed,
+  rangesOverlap,
+  suggestFreeSlot,
+  teamLimitsFor,
+  teamSizeProblem,
+  validateHackathon,
+  hackathonStatus,
+  readyToClose,
+  effectiveClosingDate,
+  hackathonCategories,
+  specializationMatches,
+  MENTOR_MAX_FILES,
+  validateMentorFileMeta,
+} from "./validation";
+
 export const MAX_HACKATHONS_PER_PARTICIPANT = 2;
 
 // ---------- Categories, permissions & archive ----------
@@ -94,6 +110,8 @@ export const cache = {
   scoringCriteria: [],
   discussionPosts: [],
   eventFeedback: [],
+  teams: [],
+  teamInvites: [],
   ready: false,
 };
 
@@ -112,6 +130,7 @@ export async function bootstrap() {
     cache.questions = data.questions || [];
     cache.announcements = data.announcements || [];
     cache.scoringCriteria = data.scoringConfig?.criteria || [];
+    cache.teams = data.teams || [];
   } catch (e) {
     console.error("Bootstrap failed:", e.message);
   } finally {
@@ -171,23 +190,44 @@ export function ensureSeed() {}
 // ---------- Hackathons ----------
 export function getHackathons() { return cache.hackathons.slice(); }
 export function getHackathon(id) { return cache.hackathons.find((h) => h.id === id); }
-export function createHackathon(input) {
+// Problems with a hackathon's dates / times / team size / venue clashes (empty = fine).
+// The server enforces the same rules; this just gives instant feedback.
+export function hackathonProblems(input, existingId = null) {
+  const existing = existingId ? getHackathon(existingId) : null;
+  const others = cache.hackathons.filter((h) => h.id !== existingId && !isArchived(h));
+  return validateHackathon(input, { existing, others });
+}
+// Earliest free dates (same length) at this location — i.e. not overlapping any active hackathon
+// that uses the same location — or null.
+// Earliest free dates for an event at `location` in `categories`: only hackathons at the same
+// location or sharing a category block days (the others may run in parallel).
+const normLoc = (s) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+export function freeSlotFor(startDate, endDate, location, existingId = null, categories = []) {
+  const mine = (categories || []).map((c) => c.toLowerCase());
+  const others = cache.hackathons.filter((h) => h.id !== existingId && !isArchived(h) &&
+    (normLoc(h.location) === normLoc(location) || hackathonCategories(h).some((c) => mine.includes(c.toLowerCase()))));
+  return suggestFreeSlot(startDate, endDate, others);
+}
+// Resolves with the saved hackathon, or rejects with the server's explanation.
+export async function createHackathon(input) {
   const me = currentUser();
   const payload = { ...input, organizerEmail: me?.email || "system" };
-  // optimistic
-  const tempId = "tmp-" + Math.random().toString(36).slice(2);
-  const tempRow = { ...payload, id: tempId };
-  cache.hackathons.push(tempRow);
-  api.post("/api/hackathons", payload).then((row) => {
-    const i = cache.hackathons.findIndex((h) => h.id === tempId);
-    if (i >= 0) cache.hackathons[i] = row;
-    notifyHackathonCreated(cache.users, row);
-  }).catch((e) => { console.error(e); refreshHackathons(); });
-  return tempRow;
+  const row = await api.post("/api/hackathons", payload);
+  cache.hackathons.push(row);
+  notifyHackathonCreated(cache.users, row);
+  return row;
 }
 export function updateHackathon(id, patch) {
+  const prev = cache.hackathons.find((h) => h.id === id);
   cache.hackathons = cache.hackathons.map((h) => h.id === id ? { ...h, ...patch } : h);
-  api.put(`/api/hackathons/${id}`, patch).catch((e) => { console.error(e); refreshHackathons(); });
+  return api.put(`/api/hackathons/${id}`, patch).then((row) => {
+    cache.hackathons = cache.hackathons.map((h) => (h.id === id ? row : h));
+    return row;
+  }).catch((e) => {
+    if (prev) cache.hackathons = cache.hackathons.map((h) => (h.id === id ? prev : h));
+    refreshHackathons();
+    throw e;
+  });
 }
 
 export function setArchived(id, archived) {
@@ -432,27 +472,55 @@ export function joinedCount(email) {
     return !!h && !isArchived(h);
   }).length;
 }
-export function joinHackathon(hackathonId) {
+// Why the current user can't join this hackathon at all (or null) — the server re-checks all of this.
+export function joinProblem(hackathonId) {
+  const me = currentUser();
+  const h = getHackathon(hackathonId);
+  if (!me || !h) return null;
+  if (isJoined(hackathonId, me.email)) return null;
+  if (joinedCount(me.email) >= MAX_HACKATHONS_PER_PARTICIPANT) {
+    return `You can join a maximum of ${MAX_HACKATHONS_PER_PARTICIPANT} hackathons.`;
+  }
+  return null;
+}
+// Overlapping another hackathon you've joined isn't forbidden — the participant is warned and decides.
+export const OVERLAP_WARNING = "You are already registered for another hackathon during this period. Are you sure you want to join?";
+export function joinWarning(hackathonId) {
+  const me = currentUser();
+  const h = getHackathon(hackathonId);
+  if (!me || !h || isJoined(hackathonId, me.email)) return null;
+  const clash = myJoinedHackathons().find((o) => !isArchived(o) && rangesOverlap(h.startDate, h.endDate, o.startDate, o.endDate));
+  if (!clash) return null;
+  return `${OVERLAP_WARNING}\n\n(Overlaps with "${clash.title}", ${clash.startDate} → ${clash.endDate}.)`;
+}
+// `confirmOverlap` means the participant has seen the overlap warning and chose to join anyway.
+export function joinHackathon(hackathonId, { confirmOverlap = false } = {}) {
   const me = currentUser();
   if (!me) throw new Error("Login required.");
-  if (isJoined(hackathonId, me.email)) return;
-  if (joinedCount(me.email) >= MAX_HACKATHONS_PER_PARTICIPANT) {
-    throw new Error(`You can join a maximum of ${MAX_HACKATHONS_PER_PARTICIPANT} hackathons.`);
+  if (isJoined(hackathonId, me.email)) return Promise.resolve();
+  const problem = joinProblem(hackathonId);
+  if (problem) throw new Error(problem);
+  if (!confirmOverlap) {
+    const warning = joinWarning(hackathonId);
+    if (warning) { const e = new Error(warning); e.code = "overlap"; throw e; }
   }
   cache.registrations.push({ id: "tmp-" + Math.random(), hackathonId, participantEmail: me.email.toLowerCase() });
-  api.post("/api/registrations", { hackathonId, participantEmail: me.email })
+  return api.post("/api/registrations", { hackathonId, participantEmail: me.email, ...(confirmOverlap ? { confirmOverlap: true } : {}) })
     .then(() => refreshRegistrations())
-    .catch((e) => { console.error(e); refreshRegistrations(); });
+    .catch(async (e) => { await refreshRegistrations(); throw e; });
 }
+// Leaving also removes you from your team; the server refuses if that would break a submitted team.
 export function leaveHackathon(hackathonId) {
   const me = currentUser();
-  if (!me) return;
+  if (!me) return Promise.resolve();
   const m = me.email.toLowerCase();
+  const before = cache.registrations;
   cache.registrations = cache.registrations.filter(
     (r) => !(r.hackathonId === hackathonId && (r.participantEmail || "").toLowerCase() === m)
   );
-  api.del("/api/registrations", { hackathonId, participantEmail: me.email })
-    .catch((e) => { console.error(e); refreshRegistrations(); });
+  return api.del("/api/registrations", { hackathonId, participantEmail: me.email })
+    .then(() => refreshTeams())
+    .catch((e) => { cache.registrations = before; refreshRegistrations(); throw e; });
 }
 export function myJoinedHackathons() {
   const me = currentUser();
@@ -466,31 +534,34 @@ export function myJoinedHackathons() {
 
 // ---------- Submissions ----------
 export function getSubmissions() { return cache.submissions.slice(); }
-export function submitProject(input) {
+// Resolve with the saved submission or reject with the server's explanation.
+export async function submitProject(input) {
   const me = currentUser();
   if (!me) throw new Error("Login required.");
   const payload = { ...input, participantEmail: me.email, status: "Submitted" };
-  const tempId = "tmp-" + Math.random().toString(36).slice(2);
-  const temp = { ...payload, id: tempId, createdAt: Date.now() };
-  cache.submissions.push(temp);
-  api.post("/api/submissions", payload).then((row) => {
-    const i = cache.submissions.findIndex((s) => s.id === tempId);
-    if (i >= 0) cache.submissions[i] = row;
-    const hackathon = cache.hackathons.find((h) => h.id === row.hackathonId);
-    notifyNewSubmission(cache.users, row, hackathon);
-  }).catch((e) => { console.error(e); refreshSubmissions(); });
-  return temp;
+  const row = await api.post("/api/submissions", payload);
+  cache.submissions = [...cache.submissions.filter((s) => s.id !== row.id), row];
+  const hackathon = cache.hackathons.find((h) => h.id === row.hackathonId);
+  notifyNewSubmission(cache.users, row, hackathon);
+  return row;
 }
-export function updateSubmission(id, input) {
+export async function updateSubmission(id, input) {
   const me = currentUser();
   if (!me) throw new Error("Login required.");
-  const payload = { ...input, participantEmail: me.email };
-  const i = cache.submissions.findIndex((s) => s.id === id);
-  if (i >= 0) cache.submissions[i] = { ...cache.submissions[i], ...payload };
-  api.put(`/api/submissions/${id}`, payload).then((row) => {
-    const idx = cache.submissions.findIndex((s) => s.id === id);
-    if (idx >= 0) cache.submissions[idx] = row;
-  }).catch((e) => { console.error(e); refreshSubmissions(); });
+  const row = await api.put(`/api/submissions/${id}`, { ...input, participantEmail: me.email });
+  cache.submissions = cache.submissions.map((s) => (s.id === id ? row : s));
+  return row;
+}
+// The entry that belongs to me — my team's, or my own when I'm not on a team.
+export function submissionForMe(hackathonId) {
+  const me = currentUser();
+  if (!me) return undefined;
+  const m = me.email.toLowerCase();
+  const team = myTeamFor(hackathonId);
+  return cache.submissions.find((s) =>
+    s.hackathonId === hackathonId &&
+    ((team && s.teamId === team.id) || (s.participantEmail || "").toLowerCase() === m)
+  );
 }
 export function mySubmissions() {
   const me = currentUser();
@@ -505,39 +576,92 @@ export function submissionsForOrganizer() {
   const ids = new Set(manageableHackathons().map((h) => h.id));
   return cache.submissions.filter((s) => ids.has(s.hackathonId));
 }
+// Projects that judges have scored can never be removed (the server enforces it too).
 export function deleteSubmission(id) {
+  const n = evaluationCountForSubmission(id);
+  if (n > 0) return Promise.reject(new Error(`This project has already been evaluated by ${n} judge${n === 1 ? "" : "s"} and can't be removed.`));
+  const before = cache.submissions;
   cache.submissions = cache.submissions.filter((s) => s.id !== id);
-  cache.evaluations = cache.evaluations.filter((e) => e.submissionId !== id);
-  api.del(`/api/submissions/${id}`).catch(() => refreshSubmissions());
+  return api.del(`/api/submissions/${id}`).catch((e) => { cache.submissions = before; refreshSubmissions(); throw e; });
 }
 
 // ---------- Judge Assignments ----------
-export function getAssignments() { return cache.assignments.slice(); }
+// Organizers send judges a request; it only counts once the judge accepts. Rows from before
+// requests existed have no status and count as accepted.
+export const isAcceptedJudge = (a) => !!a && a.status !== "pending" && a.status !== "declined";
+export function getAssignments() { return cache.assignments.filter(isAcceptedJudge); }
 export function judgesForHackathon(hackathonId) {
   return cache.assignments
-    .filter((a) => a.hackathonId === hackathonId && a.judgeEmail)
+    .filter((a) => a.hackathonId === hackathonId && a.judgeEmail && isAcceptedJudge(a))
     .map((a) => a.judgeEmail);
 }
+// Every request for a hackathon (accepted, pending, declined), for organizers to follow up.
+export function judgeRequestsForHackathon(hackathonId) {
+  return cache.assignments.filter((a) => a.hackathonId === hackathonId && a.judgeEmail);
+}
+// The logged-in judge's requests that still need an answer, newest first.
+export function myPendingJudgeRequests() {
+  const me = currentUser();
+  if (!me) return [];
+  const m = me.email.trim().toLowerCase();
+  return cache.assignments
+    .filter((a) => (a.judgeEmail || "").toLowerCase() === m && a.status === "pending")
+    .map((a) => ({ request: a, hackathon: getHackathon(a.hackathonId) }))
+    .filter((r) => r.hackathon)
+    .sort((x, y) => String(y.request.requestedAt || "").localeCompare(String(x.request.requestedAt || "")));
+}
+export async function respondToJudgeRequest(id, decision, reason = "") {
+  const row = await api.post(`/api/assignments/${id}/respond`, { decision, reason });
+  cache.assignments = cache.assignments.map((a) => (a.id === id ? row : a));
+  return row;
+}
+
+// ---------- Categories of judges & mentors ----------
+// Judges and mentors belong to categories and can only be put on hackathons in one of them.
+const lower = (x) => String(x || "").toLowerCase();
+export function sharedCategoriesWith(user, hackathon) {
+  const mine = (user?.categories || []).map(lower);
+  return hackathonCategories(hackathon).filter((c) => mine.includes(lower(c)));
+}
+export function staffInCategory(category, role) {
+  return cache.users
+    .filter((u) => u.role === role && (!category || (u.categories || []).some((c) => lower(c) === lower(category))))
+    .sort((a, b) => (a.fullName || a.name || "").localeCompare(b.fullName || b.name || ""));
+}
+export const staffWithoutCategory = (role) => cache.users.filter((u) => u.role === role && !(u.categories || []).length);
+export function eligibleMentorsFor(hackathonId) {
+  const h = getHackathon(hackathonId);
+  return cache.users
+    .filter((u) => u.role === "mentor" && (u.status || "Active") === "Active" && sharedCategoriesWith(u, h).length)
+    .sort((a, b) => (a.fullName || "").localeCompare(b.fullName || ""));
+}
+export const setStaffCategories = (email, categories) => setOrganizerCategories(email, categories);
 export function judgeForHackathon(hackathonId) {
   return judgesForHackathon(hackathonId)[0];
 }
+// Sends a judging request (or re-sends one the judge declined). Resolves once the server answers.
 export function addJudge(hackathonId, judgeEmail) {
   const email = (judgeEmail || "").trim().toLowerCase();
-  if (!email) return;
-  if (cache.assignments.some((a) => a.hackathonId === hackathonId && (a.judgeEmail || "").toLowerCase() === email)) return;
-  cache.assignments.push({ id: "tmp-" + Math.random(), hackathonId, judgeEmail: email });
-  api.post("/api/assignments", { hackathonId, judgeEmail: email })
-    .then(() => refreshAssignments())
-    .catch(() => refreshAssignments());
+  if (!email) return Promise.resolve();
+  const existing = cache.assignments.find((a) => a.hackathonId === hackathonId && (a.judgeEmail || "").toLowerCase() === email);
+  if (existing && existing.status !== "declined") return Promise.resolve(existing);
+  if (!existing) cache.assignments.push({ id: "tmp-" + Math.random(), hackathonId, judgeEmail: email, status: "pending" });
+  return api.post("/api/assignments", { hackathonId, judgeEmail: email })
+    .then((row) => { refreshAssignments(); return row; })
+    .catch((e) => { refreshAssignments(); throw e; });
 }
+// A judge who has already scored something in this hackathon can't be removed from it.
 export function removeJudge(hackathonId, judgeEmail) {
   const email = (judgeEmail || "").trim().toLowerCase();
+  const n = judgeEvaluationCount(email, hackathonId);
+  if (n > 0) return Promise.reject(new Error(`This judge has already evaluated ${n} project${n === 1 ? "" : "s"} in this hackathon, so they can't be removed.`));
+  const before = cache.assignments;
   cache.assignments = cache.assignments.filter(
     (a) => !(a.hackathonId === hackathonId && (a.judgeEmail || "").toLowerCase() === email)
   );
-  api.del("/api/assignments", { hackathonId, judgeEmail: email })
+  return api.del("/api/assignments", { hackathonId, judgeEmail: email })
     .then(() => refreshAssignments())
-    .catch(() => refreshAssignments());
+    .catch((e) => { cache.assignments = before; refreshAssignments(); throw e; });
 }
 export function assignJudge(hackathonId, judgeEmail) {
   const email = (judgeEmail || "").trim().toLowerCase();
@@ -555,7 +679,7 @@ export function submissionsForJudge() {
   if (!me) return [];
   const m = me.email.trim().toLowerCase();
   const myHackIds = new Set(
-    cache.assignments.filter((a) => (a.judgeEmail || "").toLowerCase() === m).map((a) => a.hackathonId)
+    cache.assignments.filter((a) => (a.judgeEmail || "").toLowerCase() === m && isAcceptedJudge(a)).map((a) => a.hackathonId)
   );
   return cache.submissions
     .filter((s) => myHackIds.has(s.hackathonId))
@@ -568,9 +692,9 @@ export function assignMentor(hackathonId, mentorEmail) {
   const email = (mentorEmail || "").trim().toLowerCase();
   cache.mentorAssignments = cache.mentorAssignments.filter((a) => a.hackathonId !== hackathonId);
   if (email) cache.mentorAssignments.push({ id: "tmp-" + Math.random(), hackathonId, mentorEmail: email });
-  api.post("/api/mentor-assignments", { hackathonId, mentorEmail: email })
-    .then(() => refreshMentorAssignments())
-    .catch(() => refreshMentorAssignments());
+  return api.post("/api/mentor-assignments", { hackathonId, mentorEmail: email })
+    .then((row) => { refreshMentorAssignments(); return row; })
+    .catch((e) => { refreshMentorAssignments(); throw e; });
 }
 export function mentorForHackathon(hackathonId) {
   return cache.mentorAssignments.find((a) => a.hackathonId === hackathonId)?.mentorEmail;
@@ -587,20 +711,33 @@ export function hackathonsForMentor() {
 
 // ---------- Evaluations ----------
 export function getEvaluations() { return cache.evaluations.slice(); }
-export function evaluateSubmission(input) {
+// Resolves once the server has accepted the evaluation (evaluations are final).
+export async function evaluateSubmission(input) {
   const me = currentUser();
   if (!me) throw new Error("Login required.");
-  const payload = { ...input, judgeEmail: me.email };
-  const temp = { ...payload, id: "tmp-" + Math.random(), createdAt: Date.now() };
-  cache.evaluations.push(temp);
+  const row = await api.post("/api/evaluations", { ...input, judgeEmail: me.email });
+  cache.evaluations = [...cache.evaluations.filter((e) => e.id !== row.id), row];
   cache.submissions = cache.submissions.map((s) => s.id === input.submissionId ? { ...s, status: "Evaluated" } : s);
-  api.post("/api/evaluations", payload)
-    .then(() => { refreshEvaluations(); refreshSubmissions(); })
-    .catch(() => { refreshEvaluations(); refreshSubmissions(); });
-  return temp;
+  return row;
 }
-export function evaluationFor(submissionId) {
-  return cache.evaluations.find((e) => e.submissionId === submissionId);
+// The evaluation written by ONE judge (defaults to the logged-in judge).
+export function evaluationFor(submissionId, judgeEmail) {
+  const who = (judgeEmail || currentUser()?.email || "").toLowerCase();
+  return cache.evaluations.find((e) => e.submissionId === submissionId && (e.judgeEmail || "").toLowerCase() === who);
+}
+export function evaluationsForSubmission(submissionId) {
+  return cache.evaluations.filter((e) => e.submissionId === submissionId);
+}
+export function evaluationCountForSubmission(submissionId) {
+  return evaluationsForSubmission(submissionId).length;
+}
+// How many projects this judge has scored (optionally only within one hackathon).
+export function judgeEvaluationCount(email, hackathonId = null) {
+  const who = (email || "").toLowerCase();
+  const subIds = new Set(
+    cache.submissions.filter((s) => !hackathonId || s.hackathonId === hackathonId).map((s) => s.id)
+  );
+  return cache.evaluations.filter((e) => (e.judgeEmail || "").toLowerCase() === who && subIds.has(e.submissionId)).length;
 }
 
 // ---------- Leaderboard ----------
@@ -662,6 +799,52 @@ export function globalLeaderboard() {
   return rows.map((row, i) => ({ ...row, rank: i + 1 }));
 }
 
+// Every judge's evaluation of one submission, plus the averages — what the leaderboard shows
+// when you open a row. Judges who were assigned but haven't scored yet are listed as pending.
+export function judgeBreakdownFor(submissionId) {
+  const sub = cache.submissions.find((s) => s.id === submissionId);
+  const evals = evaluationsForSubmission(submissionId);
+  const base = cache.scoringCriteria || [];
+  // Scores are stored by criterion id; keep columns for any id used even if the rubric changed later.
+  const columns = base.map((c) => ({ id: c.id, name: c.name, max: c.weight }));
+  evals.forEach((ev) => {
+    Object.keys(ev.scores || {}).forEach((id) => {
+      if (!columns.some((c) => c.id === id)) columns.push({ id, name: id, max: null });
+    });
+  });
+  // Falls back to the name saved with the evaluation, so results stay readable even if the account is gone.
+  const nameOf = (email, saved) => {
+    const u = cache.users.find((x) => (x.email || "").toLowerCase() === (email || "").toLowerCase());
+    return u?.fullName || u?.name || saved || email;
+  };
+  const scoreOf = (ev, id) => {
+    const v = ev.scores && ev.scores[id] != null ? ev.scores[id] : ev[id];
+    return v == null || v === "" || Number.isNaN(Number(v)) ? null : Number(v);
+  };
+  const rows = evals
+    .map((ev) => ({
+      judgeEmail: ev.judgeEmail,
+      judgeName: nameOf(ev.judgeEmail, ev.judgeName),
+      scores: Object.fromEntries(columns.map((c) => [c.id, scoreOf(ev, c.id)])),
+      total: totalForEvaluation(ev),
+      feedback: ev.feedback || "",
+    }))
+    .sort((a, b) => a.judgeName.localeCompare(b.judgeName));
+  const mean = (nums) => (nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : null);
+  const averages = {
+    perCriterion: Object.fromEntries(columns.map((c) => [c.id, mean(rows.map((r) => r.scores[c.id]).filter((v) => v != null))])),
+    total: mean(rows.map((r) => r.total)),
+  };
+  // All judges' totals added together (the leaderboard still ranks by the average, which stays fair
+  // when projects were scored by different numbers of judges).
+  const combined = rows.length ? rows.reduce((t, r) => t + r.total, 0) : null;
+  const done = new Set(rows.map((r) => (r.judgeEmail || "").toLowerCase()));
+  const pending = sub
+    ? judgesForHackathon(sub.hackathonId).filter((e) => !done.has((e || "").toLowerCase())).map(nameOf)
+    : [];
+  return { columns, rows, averages, combined, pending, maxTotal: columns.reduce((t, c) => t + (c.max || 0), 0) || null };
+}
+
 // ---------- Reports (for organizers) ----------
 // Per-hackathon performance report: team/submission counts, judging
 // progress, and score statistics, all derived from data already in cache.
@@ -691,12 +874,14 @@ export function performanceReport(hackathonId) {
 }
 
 // Platform-wide statistical report across every hackathon.
-// opts: { category: "" | name, status: "all" | "active" | "archived" }.
+// opts: { category: "" | name, status: "all" | "active" | "archived", from: "YYYY-MM-DD", to: "YYYY-MM-DD" }.
+// A hackathon is in the period if any of its days falls between `from` and `to` (both optional).
 // Organizers are always limited to their own categories; admins see everything.
-export function platformReport({ category = "", status = "all" } = {}) {
+export function platformReport({ category = "", status = "all", from = "", to = "" } = {}) {
   const hackathons = manageableHackathons().filter((h) =>
-    (!category || h.category === category) &&
-    (status === "all" || (status === "archived") === isArchived(h))
+    (!category || hackathonCategories(h).includes(category)) &&
+    (status === "all" || (status === "archived") === isArchived(h)) &&
+    inPeriod(h, from, to)
   );
   const perHackathon = hackathons.map((h) => performanceReport(h.id));
 
@@ -727,6 +912,17 @@ export function platformReport({ category = "", status = "all" } = {}) {
   };
 }
 
+// Does any day of the hackathon fall inside [from, to]? Empty bounds are open-ended.
+export function inPeriod(h, from = "", to = "") {
+  if (!from && !to) return true;
+  const start = h?.startDate || "";
+  const end = h?.endDate || start;
+  if (!start) return false;
+  if (from && end < from) return false;
+  if (to && start > to) return false;
+  return true;
+}
+
 // ---------- User status (admin) ----------
 export function getUserStatus(email) {
   return cache.users.find((u) => u.email === email)?.status || "Active";
@@ -743,9 +939,14 @@ export function setOrganizerCategories(email, categories) {
   cache.users = cache.users.map((u) => u.email === email ? { ...u, categories } : u);
   return api.put(`/api/users/${encodeURIComponent(email)}/categories`, { categories }).catch((e) => { refreshUsers(); throw e; });
 }
+// A judge who has already scored projects can't be deleted (block the account instead).
 export function deleteUser(email) {
-  cache.users = cache.users.filter((u) => u.email !== email);
-  api.del(`/api/users/${encodeURIComponent(email)}`).catch(() => refreshUsers());
+  const u = cache.users.find((x) => x.email === email);
+  const n = u?.role === "judge" ? judgeEvaluationCount(email) : 0;
+  if (n > 0) return Promise.reject(new Error(`This judge has already evaluated ${n} project${n === 1 ? "" : "s"} and can't be deleted. You can block the account instead.`));
+  const before = cache.users;
+  cache.users = cache.users.filter((x) => x.email !== email);
+  return api.del(`/api/users/${encodeURIComponent(email)}`).catch((e) => { cache.users = before; refreshUsers(); throw e; });
 }
 
 // ---------- Users summary (admin) ----------
@@ -776,7 +977,7 @@ export function usersSummary() {
   const participantsJoined = participants.filter((u) => joined.has(lc(u.email))).length;
   const participantsSubmitted = participants.filter((u) => submitted.has(lc(u.email))).length;
 
-  const judgeEmails = new Set(cache.assignments.map((a) => lc(a.judgeEmail)).filter(Boolean));
+  const judgeEmails = new Set(cache.assignments.filter(isAcceptedJudge).map((a) => lc(a.judgeEmail)).filter(Boolean));
   const mentorEmails = new Set(cache.mentorAssignments.map((a) => lc(a.mentorEmail)).filter(Boolean));
   const activeOf = (role) => users.filter((u) => u.role === role && u.status === "Active");
   const judgesUnassigned = activeOf("judge").filter((u) => !judgeEmails.has(lc(u.email)));
@@ -864,3 +1065,327 @@ export function questionsForMentor() {
   );
   return cache.questions.filter((q) => myHackIds.has(q.hackathonId));
 }
+
+
+// ---------- Teams ----------
+export async function refreshTeams() {
+  try { cache.teams = await api.get("/api/teams"); } catch {}
+}
+export async function refreshTeamInvites() {
+  try { cache.teamInvites = currentUser() ? await api.get("/api/team-invites") : []; } catch {}
+}
+export function teamsForHackathon(hackathonId) {
+  return cache.teams.filter((t) => t.hackathonId === hackathonId);
+}
+export function myTeamFor(hackathonId, email) {
+  const me = (email || currentUser()?.email || "").toLowerCase();
+  if (!me) return undefined;
+  return cache.teams.find((t) => t.hackathonId === hackathonId && (t.members || []).includes(me));
+}
+export function teamLimits(hackathonId) {
+  return teamLimitsFor(getHackathon(hackathonId));
+}
+// Pending invites: the ones addressed to me, and the ones my team has sent out.
+export function invitesForMe() {
+  const me = (currentUser()?.email || "").toLowerCase();
+  return cache.teamInvites.filter((i) => i.status === "pending" && i.email === me);
+}
+export function invitesSentBy(teamId) {
+  return cache.teamInvites.filter((i) => i.status === "pending" && i.teamId === teamId);
+}
+// Is the team frozen? (judging has started on its project, or the hackathon is archived)
+export function teamLockReason(team) {
+  if (!team) return null;
+  if (isArchived(getHackathon(team.hackathonId))) return "This hackathon has ended — teams are locked.";
+  const h = getHackathon(team.hackathonId);
+  if (h?.startDate && h.startDate > todayStr()) return null; // judging can't have begun before the hackathon starts
+  const sub = cache.submissions.find((s) => s.teamId === team.id);
+  if (sub && evaluationCountForSubmission(sub.id) > 0) return "Judging has started for your project — the team is locked.";
+  return null;
+}
+// Is my team allowed to submit for this hackathon? ok=false → `problem` says why.
+export function teamStatus(hackathonId) {
+  const limits = teamLimits(hackathonId);
+  const team = myTeamFor(hackathonId);
+  if (team) {
+    const problem = teamSizeProblem(team.members.length, limits);
+    return { team, limits, count: team.members.length, ok: !problem, problem };
+  }
+  if (limits.min > 1) {
+    return { team: null, limits, count: 0, ok: false, problem: `This hackathon needs teams of ${limits.min}–${limits.max}. Create or join a team first.` };
+  }
+  return { team: null, limits, count: 1, ok: true, problem: null };
+}
+const afterTeamChange = async (...extra) => { await Promise.all([refreshTeams(), refreshTeamInvites(), ...extra]); };
+export async function createTeam(hackathonId, name, isOpen = true) {
+  const row = await api.post("/api/teams", { hackathonId, name, isOpen });
+  await afterTeamChange();
+  return row;
+}
+export async function joinTeam(teamId) {
+  const row = await api.post(`/api/teams/${teamId}/join`);
+  await afterTeamChange();
+  return row;
+}
+export async function leaveTeam(teamId) {
+  const res = await api.post(`/api/teams/${teamId}/leave`);
+  await afterTeamChange();
+  return res;
+}
+export async function disbandTeam(teamId) {
+  await api.del(`/api/teams/${teamId}`);
+  await afterTeamChange();
+}
+export async function removeTeamMember(teamId, email) {
+  await api.del(`/api/teams/${teamId}/members/${encodeURIComponent(email)}`);
+  await afterTeamChange();
+}
+export async function setTeamOpen(teamId, isOpen) {
+  await api.patch(`/api/teams/${teamId}`, { isOpen });
+  await afterTeamChange();
+}
+export async function inviteToTeam(teamId, email) {
+  const row = await api.post(`/api/teams/${teamId}/invite`, { email });
+  await afterTeamChange();
+  return row;
+}
+// Organizer / admin team management.
+export async function managerUpdateTeam(teamId, patch) {
+  const row = await api.patch(`/api/manage/teams/${teamId}`, patch);
+  await afterTeamChange();
+  return row;
+}
+export async function managerAddMember(teamId, email) {
+  const row = await api.post(`/api/manage/teams/${teamId}/members`, { email });
+  await afterTeamChange();
+  return row;
+}
+export async function managerRemoveMember(teamId, email) {
+  await api.del(`/api/manage/teams/${teamId}/members/${encodeURIComponent(email)}`);
+  await afterTeamChange();
+}
+export async function managerDisbandTeam(teamId) {
+  await api.del(`/api/manage/teams/${teamId}`);
+  await afterTeamChange();
+}
+export async function cancelTeamInvite(inviteId) {
+  await api.del(`/api/team-invites/${inviteId}`);
+  await afterTeamChange();
+}
+export async function respondToInvite(inviteId, accept, { confirmOverlap = false } = {}) {
+  const url = `/api/team-invites/${inviteId}/${accept ? "accept" : "decline"}`;
+  const res = confirmOverlap ? await api.post(url, { confirmOverlap: true }) : await api.post(url);
+  await afterTeamChange(refreshRegistrations());
+  return res;
+}
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Member 1 — Hackathon status, admin summary, team search
+// ═════════════════════════════════════════════════════════════════════════════
+export const statusOf = (h) => hackathonStatus(h, todayStr());
+export const categoriesOf = (h) => hackathonCategories(h);
+export const closingDateOf = (h) => effectiveClosingDate(h);
+export const isReadyToClose = (h) => readyToClose(h, todayStr());
+export const STATUS_STYLES = {
+  Upcoming: "bg-blue-100 text-blue-800 border-blue-300",
+  Ongoing: "bg-green-100 text-green-800 border-green-300",
+  Ended: "bg-gray-100 text-gray-700 border-gray-300",
+  Closed: "bg-purple-100 text-purple-800 border-purple-300",
+};
+
+// Everything the admin dashboard's "Hackathon summary" shows. Deleted hackathons are left out.
+export function hackathonSummary() {
+  const list = manageableHackathons().filter((h) => h.archivedReason !== "deleted");
+  const by = { Upcoming: [], Ongoing: [], Ended: [] };
+  list.forEach((h) => by[statusOf(h)].push(h));
+  const byDate = (a, b) => (a.startDate || "").localeCompare(b.startDate || "");
+  const ids = new Set(list.map((h) => h.id));
+  const subs = cache.submissions.filter((s) => ids.has(s.hackathonId));
+  const judged = subs.filter((s) => s.status === "Evaluated").length;
+  return {
+    total: list.length,
+    upcoming: by.Upcoming.sort(byDate),
+    ongoing: by.Ongoing.sort(byDate),
+    ended: by.Ended.sort((a, b) => byDate(b, a)),
+    closed: list.filter((h) => h.closed).length,
+    readyToClose: list.filter(isReadyToClose).sort((a, b) => closingDateOf(a).localeCompare(closingDateOf(b))),
+    awaitingClosingDate: by.Ended.filter((h) => !h.closed && !isReadyToClose(h)),
+    withoutJudges: list.filter((h) => statusOf(h) !== "Ended" && !judgesForHackathon(h.id).length),
+    withoutMentor: list.filter((h) => statusOf(h) !== "Ended" && !mentorForHackathon(h.id)),
+    registrations: cache.registrations.filter((r) => ids.has(r.hackathonId)).length,
+    teams: cache.teams.filter((t) => ids.has(t.hackathonId)).length,
+    submissions: subs.length,
+    judged,
+    byCategory: getCategories().map((c) => ({ category: c, count: list.filter((h) => hackathonCategories(h).includes(c)).length })).filter((r) => r.count),
+  };
+}
+
+// Admin/organizer: find teams by name across every hackathon they manage.
+export function searchTeams(query = "", { hackathonId = "", status = "all" } = {}) {
+  const q = query.trim().toLowerCase();
+  const allowed = new Set(manageableHackathons().map((h) => h.id));
+  return cache.teams
+    .filter((t) => allowed.has(t.hackathonId))
+    .filter((t) => !hackathonId || t.hackathonId === hackathonId)
+    .filter((t) => !q || (t.name || "").toLowerCase().includes(q))
+    .map((t) => {
+      const hackathon = getHackathon(t.hackathonId);
+      const submission = cache.submissions.find((s) => s.teamId === t.id) || null;
+      return { team: t, hackathon, submission, phase: hackathon ? statusOf(hackathon) : "Ended" };
+    })
+    .filter((r) => status === "all" || r.phase === status)
+    .sort((a, b) => {
+      // Exact/prefix matches first, then alphabetical.
+      const rank = (r) => (q && r.team.name.toLowerCase() === q ? 0 : q && r.team.name.toLowerCase().startsWith(q) ? 1 : 2);
+      return rank(a) - rank(b) || a.team.name.localeCompare(b.team.name);
+    });
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Member 2 — Judges by specialization, assignment monitoring
+// ═════════════════════════════════════════════════════════════════════════════
+const userByEmail = (email) => cache.users.find((u) => (u.email || "").toLowerCase() === (email || "").toLowerCase());
+export const specializationsOf = (email) => userByEmail(email)?.specializations || [];
+// A user's categories as the server has them now (the login session may be older).
+export const userCategoriesOf = (email) => userByEmail(email)?.categories || [];
+
+// Active judges allowed on this hackathon (assigned to one of its categories): more shared
+// categories first, then specialization matches, then the lightest workload.
+export function rankedJudgesFor(hackathonId) {
+  const h = getHackathon(hackathonId);
+  const activeIds = new Set(cache.hackathons.filter((x) => !isArchived(x)).map((x) => x.id));
+  const load = (email) => cache.assignments.filter((a) => activeIds.has(a.hackathonId) && a.status !== "declined" && (a.judgeEmail || "").toLowerCase() === email.toLowerCase()).length;
+  return cache.users
+    .filter((u) => u.role === "judge" && (u.status || "Active") === "Active")
+    .map((u) => ({ user: u, categories: sharedCategoriesWith(u, h), matches: specializationMatches(u.specializations, h), load: load(u.email) }))
+    .filter((r) => r.categories.length)
+    .sort((a, b) => b.categories.length - a.categories.length || b.matches.length - a.matches.length || a.load - b.load || (a.user.fullName || "").localeCompare(b.user.fullName || ""));
+}
+export async function autoAssignJudges(hackathonId, count = 3) {
+  const out = await api.post(`/api/hackathons/${hackathonId}/auto-assign-judges`, { count });
+  await refreshAssignments();
+  return out;
+}
+
+// One row per hackathon: its judges, their specialization fit and how far judging has got.
+export function judgeAssignmentOverview() {
+  return manageableHackathons()
+    .filter((h) => h.archivedReason !== "deleted")
+    .map((h) => {
+      const subs = submissionsForHackathon(h.id);
+      const judges = judgesForHackathon(h.id).map((email) => {
+        const u = userByEmail(email);
+        const done = subs.filter((s) => cache.evaluations.some((e) => e.submissionId === s.id && (e.judgeEmail || "").toLowerCase() === email.toLowerCase())).length;
+        return {
+          email, name: u?.fullName || u?.name || email, status: u?.status || "Deleted",
+          categories: u?.categories || [], specializations: u?.specializations || [],
+          matches: sharedCategoriesWith(u, h), done, total: subs.length,
+        };
+      });
+      const requests = judgeRequestsForHackathon(h.id);
+      const describe = (a) => {
+        const u = userByEmail(a.judgeEmail);
+        return { id: a.id, email: a.judgeEmail, name: u?.fullName || u?.name || a.judgeEmail, reason: a.declineReason || "", at: a.respondedAt || a.requestedAt };
+      };
+      const totalNeeded = subs.length * judges.length;
+      const totalDone = judges.reduce((s, j) => s + j.done, 0);
+      return {
+        hackathon: h, phase: statusOf(h), judges, submissions: subs.length,
+        pending: requests.filter((a) => a.status === "pending").map(describe),
+        declined: requests.filter((a) => a.status === "declined").map(describe),
+        progress: totalNeeded ? totalDone / totalNeeded : null,
+        unjudged: subs.filter((s) => !cache.evaluations.some((e) => e.submissionId === s.id)).length,
+        // judges outside the hackathon's categories (assigned before category rules, or since moved)
+        mismatched: judges.filter((j) => !j.matches.length).length,
+      };
+    })
+    .sort((a, b) => ["Ongoing", "Upcoming", "Ended"].indexOf(a.phase) - ["Ongoing", "Upcoming", "Ended"].indexOf(b.phase) || (a.hackathon.startDate || "").localeCompare(b.hackathon.startDate || ""));
+}
+export async function updateSpecializations(email, specializations) {
+  const row = await api.patch(`/api/users/${encodeURIComponent(email)}/profile`, { specializations });
+  cache.users = cache.users.map((u) => ((u.email || "").toLowerCase() === email.toLowerCase() ? { ...u, ...row } : u));
+  return row;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Member 2 — Mentor communication & history
+// ═════════════════════════════════════════════════════════════════════════════
+export const fetchMentorMessages = (hackathonId) => api.get(`/api/mentor-messages?hackathonId=${encodeURIComponent(hackathonId)}`);
+
+const readAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(new Error(`Couldn't read "${file.name}".`));
+  r.readAsDataURL(file);
+});
+// Posts a message, uploads each file separately, then publishes it.
+// onProgress(doneFiles, totalFiles) is called after each upload.
+export async function postMentorMessage(hackathonId, text, files = [], onProgress = () => {}) {
+  if (files.length > MENTOR_MAX_FILES) throw new Error(`Attach at most ${MENTOR_MAX_FILES} files.`);
+  for (const f of files) { const p = validateMentorFileMeta(f.name, f.size); if (p) throw new Error(p); }
+  let msg = await api.post("/api/mentor-messages", { hackathonId, text, files: files.map((f) => ({ name: f.name, size: f.size })) });
+  if (!files.length) return msg;
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    try {
+      msg = await api.post(`/api/mentor-messages/${msg.id}/files`, { name: files[i].name, data: await readAsDataUrl(files[i]) });
+    } catch (e) { failed.push(`${files[i].name}: ${e.message}`); }
+    onProgress(i + 1, files.length);
+  }
+  if (failed.length === files.length && !text.trim()) {
+    await api.del(`/api/mentor-messages/${msg.id}`).catch(() => {});
+    throw new Error(`Nothing was shared. ${failed.join(" ")}`);
+  }
+  msg = await api.post(`/api/mentor-messages/${msg.id}/publish`);
+  if (failed.length) { const e = new Error(`Posted, but some files didn't upload: ${failed.join(" ")}`); e.partial = true; e.message_ = msg; throw e; }
+  return msg;
+}
+export const downloadMentorFile = (att) => api.download(`/api/mentor-files/${att.fileId}`, att.name);
+export const deleteMentorMessage = (id) => api.del(`/api/mentor-messages/${id}`);
+export const searchMentors = (q = "") => api.get(`/api/mentors?q=${encodeURIComponent(q)}`);
+export const mentorHistory = (email) => api.get(`/api/mentors/${encodeURIComponent(email)}/history`);
+export const searchJudges = (q = "") => api.get(`/api/judges?q=${encodeURIComponent(q)}`);
+export const judgeHistory = (email) => api.get(`/api/judges/${encodeURIComponent(email)}/history`);
+
+// One row per hackathon: its mentor, whether the mentor's categories fit, and how the
+// participants' Q&A is going. Mirrors judgeAssignmentOverview() for the Mentor Assignments page.
+const isRealQuestion = (q) => q.type !== "mentor_message" && (q.question || "").trim();
+export function mentorAssignmentOverview() {
+  return manageableHackathons()
+    .filter((h) => h.archivedReason !== "deleted")
+    .map((h) => {
+      const email = mentorForHackathon(h.id);
+      const u = email ? userByEmail(email) : null;
+      const mentor = email ? {
+        email, name: u?.fullName || u?.name || email, status: u?.status || "Deleted",
+        categories: u?.categories || [], matches: sharedCategoriesWith(u, h),
+      } : null;
+      const questions = cache.questions.filter((q) => q.hackathonId === h.id && isRealQuestion(q));
+      const unanswered = questions.filter((q) => !(q.answer || "").trim()).length;
+      const byMentor = email ? cache.questions.filter((q) => q.hackathonId === h.id && (q.answererEmail || "").toLowerCase() === email.toLowerCase()).length : 0;
+      return {
+        hackathon: h, phase: statusOf(h), mentor,
+        questions: questions.length, unanswered, answeredByMentor: byMentor,
+        mismatched: !!mentor && !mentor.matches.length,
+        inactive: !!mentor && mentor.status !== "Active",
+        eligible: eligibleMentorsFor(h.id),
+      };
+    })
+    .sort((a, b) => ["Ongoing", "Upcoming", "Ended"].indexOf(a.phase) - ["Ongoing", "Upcoming", "Ended"].indexOf(b.phase) || (a.hackathon.startDate || "").localeCompare(b.hackathon.startDate || ""));
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Member 3 — Closing hackathons & certificates
+// ═════════════════════════════════════════════════════════════════════════════
+export const closePreview = (id) => api.get(`/api/hackathons/${id}/close-preview`);
+export async function closeHackathon(id, { confirm = false } = {}) {
+  const out = await api.post(`/api/hackathons/${id}/close`, { confirm });
+  if (out?.hackathon) cache.hackathons = cache.hackathons.map((h) => (h.id === id ? out.hackathon : h));
+  return out;
+}
+export const myCertificates = () => api.get("/api/certificates");
+export const hackathonCertificates = (hackathonId) => api.get(`/api/certificates?all=1&hackathonId=${encodeURIComponent(hackathonId)}`);
+export const downloadCertificate = (c) => api.download(`/api/certificates/${c.id}/pdf`, "certificate.pdf");
+export const resendCertificate = (id) => api.post(`/api/certificates/${id}/resend`);
+export const verifyCertificate = (code) => api.get(`/api/certificates/verify/${encodeURIComponent(code.trim())}`);

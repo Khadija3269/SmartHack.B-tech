@@ -2,7 +2,23 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { currentUser } from "@/lib/auth";
-import { getHackathon, isArchived, myJoinedHackathons, submitProject, updateSubmission, mySubmissions } from "@/lib/store";
+import {
+  evaluationCountForSubmission,
+  getHackathon,
+  isArchived,
+  myJoinedHackathons,
+  refreshEvaluations,
+  refreshRegistrations,
+  refreshSubmissions,
+  refreshTeams,
+  refreshUsers,
+  submissionForMe,
+  submitProject,
+  teamStatus,
+  updateSubmission,
+} from "@/lib/store";
+import { AcceptedFiles } from "@/components/AcceptedFiles";
+import { FILE_ACCEPT_ATTR, deadlinePassed, validateFileMeta } from "@/lib/validation";
 
 function SubmitProjectPage() {
   const navigate = useNavigate();
@@ -22,7 +38,10 @@ function SubmitProjectPage() {
   const [error, setError] = useState("");              // ← was missing
   const [alreadySubmitted, setAlreadySubmitted] = useState(false);
   const [existingSubmissionId, setExistingSubmissionId] = useState(null);
-  const [deadlinePassed, setDeadlinePassed] = useState(false);
+  const [isPastDeadline, setIsPastDeadline] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [version, tick] = useState(0);
 
   useEffect(() => {
     const me = currentUser();
@@ -30,24 +49,30 @@ function SubmitProjectPage() {
       navigate("/login");
       return;
     }
-    const joined = myJoinedHackathons().filter((h) => !isArchived(h)); // archived events are closed
-    setAvailable(joined);
-    if (!hackathonId && joined[0]) setHackathonId(joined[0].id);
+    const load = () => {
+      const joined = myJoinedHackathons().filter((h) => !isArchived(h)); // archived events are closed
+      setAvailable(joined);
+      setHackathonId((cur) => cur || joined[0]?.id || "");
+      tick((n) => n + 1);
+    };
+    load();
+    // Teams, submissions and evaluations decide what this page allows.
+    Promise.all([refreshRegistrations(), refreshTeams(), refreshSubmissions(), refreshEvaluations(), refreshUsers()]).finally(load);
   }, [navigate]);
 
   useEffect(() => {
     if (!hackathonId) {
       setAlreadySubmitted(false);
       setExistingSubmissionId(null);
-      setDeadlinePassed(false);
+      setIsPastDeadline(false);
       return;
     }
 
-    const subs = mySubmissions();
-    const existing = subs.find(s => s.hackathonId === hackathonId);
+    const existing = submissionForMe(hackathonId); // my team's entry (or mine, when solo)
     if (existing) {
       setAlreadySubmitted(true);
       setExistingSubmissionId(existing.id);
+      setLocked(evaluationCountForSubmission(existing.id) > 0);
       setTitle(existing.projectTitle || "");
       setDesc(existing.description || "");
       setMembers(existing.teamMembers || "");
@@ -59,6 +84,7 @@ function SubmitProjectPage() {
     } else {
       setAlreadySubmitted(false);
       setExistingSubmissionId(null);
+      setLocked(false);
       setTitle("");
       setDesc("");
       setMembers("");
@@ -69,28 +95,32 @@ function SubmitProjectPage() {
       setFileData("");
     }
 
+    // A "YYYY-MM-DD" deadline runs through the end of that day.
     const hack = available.find(h => h.id === hackathonId);
-    const deadlineSource = hack?.submissionDeadline || hack?.endDate;
-    if (deadlineSource) {
-      setDeadlinePassed(Date.now() > new Date(deadlineSource).getTime());
-    } else {
-      setDeadlinePassed(false);
-    }
-  }, [hackathonId, available]);
+    setIsPastDeadline(deadlinePassed(hack?.submissionDeadline || hack?.endDate));
+  }, [hackathonId, available, version]);
 
   const isValidUrl = (v) => !v.trim() || /^https?:\/\/.+/i.test(v.trim());
 
-  const handleSubmit = (e) => {
+  const team = hackathonId ? teamStatus(hackathonId) : null;
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
     if (!hackathonId)
       return setError("⚠️ Please select a hackathon (you must join one first).");
+    if (team && !team.ok)
+      return setError(`⚠️ ${team.problem}`);
     if (!title.trim() || !desc.trim())
       return setError("⚠️ Title and description are required.");
     if (!isValidUrl(githubLink))
       return setError("⚠️ GitHub link must be a valid URL starting with http:// or https://");
     if (!isValidUrl(demoLink))
       return setError("⚠️ Demo link must be a valid URL starting with http:// or https://");
+    if (fileName) {
+      const fileProblem = validateFileMeta(fileName, null);
+      if (fileProblem) return setError(`⚠️ ${fileProblem}`);
+    }
 
     setError("");
 
@@ -106,13 +136,19 @@ function SubmitProjectPage() {
       fileData,
     };
 
-    if (alreadySubmitted && existingSubmissionId) {
-      updateSubmission(existingSubmissionId, payload);
-    } else {
-      submitProject(payload);
+    setSaving(true);
+    try {
+      if (alreadySubmitted && existingSubmissionId) {
+        await updateSubmission(existingSubmissionId, payload);
+      } else {
+        await submitProject(payload);
+      }
+      navigate("/confirmation");
+    } catch (err) {
+      setError(`⚠️ ${err.message || "Could not save your submission."}`); // e.g. wrong file contents, deadline passed
+    } finally {
+      setSaving(false);
     }
-
-    navigate("/confirmation");
   };
 
   const inputClass = "w-full p-2.5 rounded-md border border-gray-300 bg-gray-50 text-sm";
@@ -159,7 +195,7 @@ function SubmitProjectPage() {
                 placeholder="Project Name *"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                disabled={deadlinePassed}
+                disabled={isPastDeadline || locked}
               />
 
               <textarea
@@ -168,7 +204,7 @@ function SubmitProjectPage() {
                 placeholder="Description *"
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
-                disabled={deadlinePassed}
+                disabled={isPastDeadline || locked}
               />
 
               <input
@@ -177,7 +213,7 @@ function SubmitProjectPage() {
                 placeholder="GitHub Link (https://github.com/...)"
                 value={githubLink}
                 onChange={(e) => setGithubLink(e.target.value)}
-                disabled={deadlinePassed}
+                disabled={isPastDeadline || locked}
               />
 
               <input
@@ -186,16 +222,24 @@ function SubmitProjectPage() {
                 placeholder="Demo Link (live site, video, etc.)"
                 value={demoLink}
                 onChange={(e) => setDemoLink(e.target.value)}
-                disabled={deadlinePassed}
+                disabled={isPastDeadline || locked}
               />
 
-              <input
-                className={inputClass}
-                placeholder="Team Members"
-                value={members}
-                onChange={(e) => setMembers(e.target.value)}
-                disabled={deadlinePassed}
-              />
+              {team && (
+                <div className={`rounded-md border px-3 py-2 text-sm ${team.ok ? "bg-green-50 border-green-300 text-green-800" : "bg-amber-50 border-amber-300 text-amber-800"}`}>
+                  <p className="font-semibold">
+                    {team.team ? `Team: ${team.team.name} (${team.count} member${team.count === 1 ? "" : "s"})` : "Submitting on your own"}
+                  </p>
+                  {team.ok ? (
+                    <p className="text-xs">Teams of {team.limits.min}–{team.limits.max} are allowed here — you're good to submit.</p>
+                  ) : (
+                    <p className="text-xs">
+                      {team.problem}{" "}
+                      <button type="button" onClick={() => navigate(`/hackathon-details/${hackathonId}`)} className="underline font-semibold">Manage your team →</button>
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-sm font-semibold mb-1">Category</label>
@@ -203,7 +247,7 @@ function SubmitProjectPage() {
                   className={inputClass}
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  disabled={deadlinePassed}
+                  disabled={isPastDeadline || locked}
                 >
                   <option>AI</option>
                   <option>Web</option>
@@ -220,13 +264,15 @@ function SubmitProjectPage() {
               <label className="block font-semibold text-sm mb-2">Upload file</label>
               <input
                 type="file"
+                accept={FILE_ACCEPT_ATTR}
                 className="border p-2 w-full rounded"
-                disabled={deadlinePassed}
+                disabled={isPastDeadline || locked}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
-                  if (file.size > 8 * 1024 * 1024) {
-                    setError("⚠️ File must be under 8 MB.");
+                  const fileProblem = validateFileMeta(file.name, file.size);
+                  if (fileProblem) {
+                    setError(`⚠️ ${fileProblem}`);
                     e.target.value = "";
                     return;
                   }
@@ -239,6 +285,7 @@ function SubmitProjectPage() {
                   reader.readAsDataURL(file);
                 }}
               />
+              <div className="mt-2"><AcceptedFiles /></div>
               {fileName && (
                 <p className="text-sm mt-2 text-gray-600">Selected: {fileName}</p>
               )}
@@ -247,30 +294,37 @@ function SubmitProjectPage() {
                 <p className="text-red-500 text-sm mt-3">{error}</p>
               )}
 
-              {alreadySubmitted && !deadlinePassed && (
+              {locked && (
+                <p className="text-gray-700 font-semibold text-sm mt-3 bg-gray-100 p-3 rounded border border-gray-300">
+                  🔒 Judges have already scored this project, so it can no longer be edited.
+                </p>
+              )}
+
+              {alreadySubmitted && !isPastDeadline && !locked && (
                 <p className="text-blue-600 font-semibold text-sm mt-3 bg-blue-100 p-3 rounded border border-blue-300">
                   You have already submitted a project. You can update it until the deadline.
                 </p>
               )}
 
-              {alreadySubmitted && deadlinePassed && (
+              {alreadySubmitted && isPastDeadline && (
                 <p className="text-red-600 font-semibold text-sm mt-3 bg-red-100 p-3 rounded border border-red-300">
                   The deadline for this hackathon has passed. You can no longer edit your submission.
                 </p>
               )}
 
-              {!alreadySubmitted && deadlinePassed && (
+              {!alreadySubmitted && isPastDeadline && (
                 <p className="text-red-600 font-semibold text-sm mt-3 bg-red-100 p-3 rounded border border-red-300">
                   The submission deadline for this hackathon has passed, so new submissions are no longer accepted.
                 </p>
               )}
 
-              {!deadlinePassed && (
+              {!isPastDeadline && !locked && (
                 <button
                   type="submit"
-                  className="mt-5 px-6 py-2 rounded text-white bg-[#5B8FCF] hover:opacity-90 font-semibold"
+                  disabled={saving || (team && !team.ok)}
+                  className="mt-5 px-6 py-2 rounded text-white bg-[#5B8FCF] hover:opacity-90 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {alreadySubmitted ? "Update Project" : "Submit"}
+                  {saving ? "Saving…" : alreadySubmitted ? "Update Project" : "Submit"}
                 </button>
               )}
             </div>

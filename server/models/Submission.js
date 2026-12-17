@@ -6,6 +6,7 @@ const SubmissionSchema = new mongoose.Schema({
   projectTitle: String,
   description: String,
   teamMembers: String,
+  teamId: { type: String, default: "" },
   category: String,
   fileName: String,
   fileData: { type: String, default: "" }, // base64 data URL, same pattern as user CV uploads
@@ -14,6 +15,5 @@ const SubmissionSchema = new mongoose.Schema({
   demoLink: { type: String, default: "" },
   status: { type: String, enum: ["Submitted", "Evaluated"], default: "Submitted" },
 }, { timestamps: true });
-
 
 export default mongoose.model("Submission", SubmissionSchema);
