@@ -20,7 +20,6 @@ import {
 import { StatusBadge } from "@/components/StatusBadge";
 import { addDays, localDateStr } from "@/lib/validation";
 
-
 // Quick period presets for the report (Member 1 — reports by time period).
 const PRESETS = [
   ["", "Any time"],

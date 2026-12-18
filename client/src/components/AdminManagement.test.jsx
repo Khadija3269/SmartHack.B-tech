@@ -14,7 +14,7 @@ import ManageUsers from "./ManageUsers";
 import AdminDashboard from "./AdminDashboard";
 
 const wrap = (ui) => render(<MemoryRouter>{ui}</MemoryRouter>);
-const session = (u) => localStorage.setItem("smarthack_session", JSON.stringify(u));
+const session = (u) => sessionStorage.setItem("smarthack_session", JSON.stringify(u));
 const rowOf = (name) => screen.getByText(name).closest("div.grid");
 
 function seed() {

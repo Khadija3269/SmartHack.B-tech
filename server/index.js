@@ -26,6 +26,7 @@ import TeamInvite from "./models/TeamInvite.js";
 import MentorMessage from "./models/MentorMessage.js";
 import MentorFile from "./models/MentorFile.js";
 import Certificate from "./models/Certificate.js";
+import FileShare from "./models/FileShare.js";
 import Notification from "./models/Notification.js";
 import {
   validateHackathon, parseTeamSize, teamLimitsFor, teamSizeProblem, deadlinePassed,
@@ -118,17 +119,6 @@ async function canManageHackathon(actor, hackathonId) {
   const h = await Hackathon.findById(hackathonId).lean();
   return !!h && canManageCategory(actor, h.category);
 }
-// Judges and mentors are assigned to categories (like organizers) and may only be put on
-// hackathons in one of them. Returns the shared categories ([] = not allowed).
-const sharedCategories = (user, h) => {
-  const mine = (user?.categories || []).map((c) => String(c).toLowerCase());
-  return hackathonCategories(h).filter((c) => mine.includes(c.toLowerCase()));
-};
-const categoryMismatch = (user, h, role) =>
-  `${user.name || user.email} is a ${role} for ${(user.categories || []).join(", ") || "no categories yet"}, but "${h.title}" is in ${hackathonCategories(h).join(", ") || "no category"}. ${role[0].toUpperCase() + role.slice(1)}s can only be assigned to hackathons in their own categories.`;
-// Judge rows that count: accepted requests (and old rows from before requests existed).
-const ACTIVE_JUDGE = { status: { $nin: ["pending", "declined"] } };
-
 // Member 1 — multiple categories. Returns { primary, categories } (canonical names, primary first)
 // or { error }. Organizers may only use categories assigned to them.
 async function resolveHackathonCategories(actor, primaryName, extra) {
@@ -168,11 +158,11 @@ async function notifyClosingDates() {
         key: `closing-${h._id}`,
         type: "hackathon",
         title: "Hackathon ready to close ⏰",
-        message: `"${h.title}" reached its closing date (${effectiveClosingDate(h)}). Close it to issue certificates.`,
+        message: `"${h.title}" reached its closing date (${effectiveClosingDate(h)}). Certificates go out automatically once judging is finished — or close it now.`,
         link: "/admin-dashboard",
         email: {
           subject: `HackHub — "${h.title}" has reached its closing date`,
-          text: `Hi ${a.name},\n\n"${h.title}" (${h.startDate} → ${h.endDate}) reached its closing date on ${effectiveClosingDate(h)}.\n\nOpen the Admin Dashboard and choose "Close hackathon" to lock it and send the certificates to everyone eligible.\n\n— HackHub`,
+          text: `Hi ${a.name},\n\n"${h.title}" (${h.startDate} → ${h.endDate}) reached its closing date on ${effectiveClosingDate(h)}.\n\nHackHub will close it and email the certificates automatically as soon as every project is judged (or ${AUTO_CLOSE_GRACE_DAYS} days after the closing date). To close it earlier, open the Admin Dashboard and choose "Close hackathon".\n\n— HackHub`,
         },
       });
     }
@@ -181,6 +171,7 @@ async function notifyClosingDates() {
 async function hourlyJobs() {
   await archiveEndedHackathons();
   await notifyClosingDates();
+  await autoCloseCompleted();
 }
 
 // ---- Auth middleware ----
@@ -196,14 +187,6 @@ const requireAuth = (req, res, next) => {
   } catch {
     return res.status(401).json({ error: "Invalid or expired token." });
   }
-};
-
-// Reads the token if one was sent, without requiring it (for routes anyone may call).
-const optionalUser = (req) => {
-  const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-  if (!token) return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
 };
 
 // Restricts a route to specific roles. Must run after requireAuth.
@@ -400,16 +383,15 @@ app.post("/api/register", wrap(async (req, res) => {
     if (!bio || !experience || !reason) return res.status(400).json({ error: "Bio, experience and reason are required for this role." });
     if (!cvData || !cvName) return res.status(400).json({ error: "CV file is required for this role." });
   }
-  // Organizers, judges and mentors each belong to one or more categories.
-  const hasCategories = ["organizer", "judge", "mentor"].includes(userRole);
-  const orgCategories = hasCategories ? await cleanCategories(categories) : [];
-  if (hasCategories && !orgCategories.length) {
-    return res.status(400).json({ error: userRole === "organizer"
-      ? "Please select at least one category you will organize."
-      : `Please select at least one category you will ${userRole === "judge" ? "judge" : "mentor"}.` });
+  const orgCategories = userRole === "organizer" ? await cleanCategories(categories) : [];
+  if (userRole === "organizer" && !orgCategories.length) {
+    return res.status(400).json({ error: "Please select at least one category you will organize." });
   }
-  // Optional extra detail on a judge's/mentor's expertise (e.g. "NLP, UX research").
+  // Judges and mentors list their areas of expertise so they can be matched to hackathons.
   const specs = ["judge", "mentor"].includes(userRole) ? cleanSpecializations(specializations) : [];
+  if (userRole === "judge" && !specs.length) {
+    return res.status(400).json({ error: "Please add at least one area of specialization (e.g. AI, Web, Cybersecurity)." });
+  }
   const defaultUsername = norm(email).split("@")[0];
   const user = await Users.create({
     name: displayName, username: defaultUsername, email: norm(email), password: hash,
@@ -614,7 +596,7 @@ app.get("/api/bootstrap", wrap(async (req, res) => {
     registrations: map(registrations),
     submissions: map(submissions),
     evaluations: map(evaluations),
-    assignments: visibleAssignments(map(assignments), req),
+    assignments: map(assignments),
     mentorAssignments: map(mentorAssignments),
     questions: map(questions),
     announcements: map(announcements),
@@ -661,6 +643,7 @@ app.patch("/api/users/:email/profile", requireAuth, wrap(async (req, res) => {
   if (interests !== undefined) target.interests = Array.isArray(interests) ? interests : [];
   if (specializations !== undefined && ["judge", "mentor"].includes(target.role)) {
     const specs = cleanSpecializations(specializations);
+    if (target.role === "judge" && !specs.length) return res.status(400).json({ error: "Judges need at least one area of specialization." });
     target.specializations = specs;
   }
   if (email && norm(email) !== target.email) {
@@ -671,15 +654,12 @@ app.patch("/api/users/:email/profile", requireAuth, wrap(async (req, res) => {
   await target.save();
   res.json(mapUser(target));
 }));
-// Admin: change the categories an organizer, judge or mentor is assigned to.
-// (Existing judge/mentor assignments are kept; only new assignments are checked.)
+// Admin: change the categories an organizer is assigned to
 app.put("/api/users/:email/categories", requireAuth, requireRole("admin"), wrap(async (req, res) => {
   const target = await Users.findOne({ email: norm(req.params.email) });
   if (!target) return res.status(404).json({ error: "User not found" });
-  if (!["organizer", "judge", "mentor"].includes(target.role)) return res.status(400).json({ error: "Only organizers, judges and mentors have categories." });
-  const cats = await cleanCategories(req.body.categories);
-  if (target.role !== "organizer" && !cats.length) return res.status(400).json({ error: `A ${target.role} needs at least one category.` });
-  target.categories = cats;
+  if (target.role !== "organizer") return res.status(400).json({ error: "Only organizers have categories." });
+  target.categories = await cleanCategories(req.body.categories);
   await target.save();
   res.json(mapUser(target));
 }));
@@ -1572,12 +1552,8 @@ app.post("/api/evaluations", requireAuth, requireRole("judge"), wrap(async (req,
   const { submissionId } = req.body;
   const sub = validObjectId(submissionId) ? await Submission.findById(submissionId) : null;
   if (!sub) return fail(res, 404, "Submission not found.");
-  const myRow = await Assignment.findOne({ hackathonId: sub.hackathonId, judgeEmail }).lean();
-  if (!myRow || myRow.status === "declined") {
+  if (!(await Assignment.exists({ hackathonId: sub.hackathonId, judgeEmail }))) {
     return fail(res, 403, "You're not assigned as a judge for this hackathon.");
-  }
-  if (myRow.status === "pending") {
-    return fail(res, 403, "Accept the judging request for this hackathon first (Judge Dashboard → Judging requests).");
   }
   if (await Hackathon.exists({ _id: sub.hackathonId, closed: true })) {
     return fail(res, 409, "This hackathon has been closed — judging is over.");
@@ -1616,18 +1592,8 @@ app.post("/api/evaluations", requireAuth, requireRole("judge"), wrap(async (req,
 
 // ---- Judge Assignments ----
 app.get("/api/assignments", wrap(async (req, res) => {
-  res.json(visibleAssignments((await Assignment.find().lean()).map(toClient), req));
+  res.json((await Assignment.find().lean()).map(toClient));
 }));
-// A judge's reason for declining is only shown to organizers/admins (and the judge themself).
-function visibleAssignments(rows, req) {
-  const viewer = optionalUser(req);
-  if (viewer && ["admin", "organizer"].includes(viewer.role)) return rows;
-  return rows.map((a) => {
-    if (viewer?.role === "judge" && viewer.email && norm(viewer.email) === a.judgeEmail) return a;
-    const { declineReason, requestedBy, ...rest } = a;
-    return rest;
-  });
-}
 app.post("/api/assignments", requireAuth, requireRole("organizer", "admin"), wrap(async (req, res) => {
   const { hackathonId, judgeEmail } = req.body;
   if (!(await canManageHackathon(await loadActor(req), hackathonId))) return res.status(403).json({ error: "Not allowed for this category." });
@@ -1642,73 +1608,13 @@ app.post("/api/assignments", requireAuth, requireRole("organizer", "admin"), wra
   }
   const judge = await Users.findOne({ email }).lean();
   if (!judge || judge.role !== "judge") return fail(res, 400, "That account isn't a judge.");
-  if (judge.status !== "Active") return fail(res, 400, `${judge.name}'s account isn't active.`);
-  const h = validObjectId(hackathonId) ? await Hackathon.findById(hackathonId).lean() : null;
-  if (!h) return fail(res, 404, "Hackathon not found.");
-  if (h.archived) return fail(res, 400, "This hackathon is archived.");
-  if (!sharedCategories(judge, h).length) return fail(res, 400, categoryMismatch(judge, h, "judge"));
-  const a = await sendJudgeRequest(judge, h, await loadActor(req));
-  res.json(toClient(a));
-}));
-
-// Sends (or re-sends after a decline) a judging request. An accepted or still-pending request is
-// left as it is. The judge gets a bell notification + email and answers from the Judge Dashboard.
-async function sendJudgeRequest(judge, h, actor) {
-  const hid = String(h._id);
-  const existing = await Assignment.findOne({ hackathonId: hid, judgeEmail: norm(judge.email) });
-  if (existing && existing.status !== "declined") return existing;
+  const existed = await Assignment.exists({ hackathonId, judgeEmail: email });
   const a = await Assignment.findOneAndUpdate(
-    { hackathonId: hid, judgeEmail: norm(judge.email) },
-    { hackathonId: hid, judgeEmail: norm(judge.email), status: "pending", requestedBy: norm(actor?.email || ""),
-      requestedAt: new Date(), respondedAt: null, declineReason: "" },
+    { hackathonId, judgeEmail: email },
+    { hackathonId, judgeEmail: email },
     { upsert: true, new: true }
   );
-  notify(judge, {
-    key: `judge-request-${hid}-${a.requestedAt.getTime()}`, type: "hackathon", title: "Request to judge a hackathon ⚖️",
-    message: `${actor?.name || "An organizer"} asked you to judge "${h.title}" (${h.startDate} → ${h.endDate}, ${hackathonCategories(h).join(", ")}). Accept or decline it in your Judge Dashboard.`,
-    link: "/judge-dashboard",
-    email: { subject: `HackHub — Will you judge ${h.title}?` },
-  });
-  return a;
-}
-
-// The judge answers a request: { decision: "accept" | "decline", reason } — a reason is required to decline.
-app.post("/api/assignments/:id/respond", requireAuth, requireRole("judge"), wrap(async (req, res) => {
-  const me = await loadActor(req);
-  const raw = validObjectId(req.params.id) ? await Assignment.findById(req.params.id).lean() : null;
-  if (!raw || raw.judgeEmail !== norm(me?.email)) return fail(res, 404, "Request not found.");
-  if (!raw.status) return fail(res, 409, "You're already a judge for this hackathon."); // from before requests existed
-  const a = await Assignment.findById(req.params.id);
-  if (a.status !== "pending") return fail(res, 409, `You already ${a.status === "accepted" ? "accepted" : "declined"} this request.`);
-  const h = validObjectId(a.hackathonId) ? await Hackathon.findById(a.hackathonId).lean() : null;
-  if (!h) return fail(res, 404, "This hackathon no longer exists.");
-  const decision = req.body.decision;
-  const reason = String(req.body.reason || "").trim();
-  if (decision === "accept") {
-    if (h.archived) return fail(res, 400, "This hackathon is archived, so it can't be accepted any more.");
-    a.status = "accepted";
-  } else if (decision === "decline") {
-    if (reason.length < 10) return fail(res, 400, "Please explain why you're declining (at least 10 characters).");
-    if (reason.length > 500) return fail(res, 400, "Keep the reason under 500 characters.");
-    a.status = "declined";
-    a.declineReason = reason;
-  } else return fail(res, 400, "Choose accept or decline.");
-  a.respondedAt = new Date();
-  await a.save();
-  // Tell whoever sent the request (or the admins if we don't know who did).
-  const accepted = a.status === "accepted";
-  const recipients = a.requestedBy ? await Users.find({ email: a.requestedBy }).lean() : await adminUsers();
-  for (const u of recipients) {
-    notify(u, {
-      key: `judge-response-${a._id}-${a.respondedAt.getTime()}`, type: "hackathon",
-      title: accepted ? "Judging request accepted ✅" : "Judging request declined ❌",
-      message: accepted
-        ? `${me.name} accepted your request to judge "${h.title}".`
-        : `${me.name} declined your request to judge "${h.title}". Reason: ${reason}`,
-      link: "/manage-hackathons",
-      email: { subject: `HackHub — ${me.name} ${accepted ? "accepted" : "declined"} judging ${h.title}` },
-    });
-  }
+  if (!existed) notifyAssignedJudge(judge, await Hackathon.findById(hackathonId).lean());
   res.json(toClient(a));
 }));
 app.delete("/api/assignments", requireAuth, requireRole("organizer", "admin"), wrap(async (req, res) => {
@@ -1722,9 +1628,16 @@ app.delete("/api/assignments", requireAuth, requireRole("organizer", "admin"), w
   res.json({ ok: true });
 }));
 
-// Member 2 — sends judging requests to the best-fitting active judges automatically.
-// Only judges assigned to one of the hackathon's categories qualify; those who already declined it
-// are skipped. More shared categories / specialization matches first, then the lightest workload.
+function notifyAssignedJudge(judge, h) {
+  if (!judge || !h) return;
+  notify(judge, { key: `judge-${h._id}`, type: "hackathon", title: "You've been assigned as a judge ⚖️",
+    message: `You'll judge "${h.title}" (${h.startDate} → ${h.endDate}). Submissions appear in your Judge Dashboard.`,
+    link: "/judge-dashboard", email: { subject: `HackHub — You're judging ${h.title}` } });
+}
+
+// Member 2 — Judge Specialization: assign the best-matching active judges automatically.
+// Judges whose specializations match the hackathon's categories/theme come first; among them,
+// whoever has the fewest active assignments is picked (spreads the work).
 app.post("/api/hackathons/:id/auto-assign-judges", requireAuth, requireRole("organizer", "admin"), wrap(async (req, res) => {
   const actor = await loadActor(req);
   if (!(await canManageHackathon(actor, req.params.id))) return fail(res, 403, "Not allowed for this category.");
@@ -1732,25 +1645,27 @@ app.post("/api/hackathons/:id/auto-assign-judges", requireAuth, requireRole("org
   if (!h) return fail(res, 404, "Hackathon not found.");
   if (h.archived) return fail(res, 400, "This hackathon is archived.");
   const want = Math.min(Math.max(parseInt(req.body.count, 10) || 3, 1), 10);
-  const rows = await Assignment.find({ hackathonId: req.params.id }).lean();
-  const counting = rows.filter((a) => a.status !== "declined").length; // accepted + waiting for an answer
-  const need = want - counting;
-  if (need <= 0) return res.json({ assigned: [], message: `Already has ${counting} judge(s) accepted or asked.` });
-  const judges = await Users.find({ role: "judge", status: "Active", email: { $nin: rows.map((a) => a.judgeEmail) } }).lean();
+  const current = (await Assignment.find({ hackathonId: req.params.id }).lean()).map((a) => a.judgeEmail);
+  const need = want - current.length;
+  if (need <= 0) return res.json({ assigned: [], message: `Already has ${current.length} judge(s).` });
+  const judges = await Users.find({ role: "judge", status: "Active", email: { $nin: current } }).lean();
   const activeIds = (await Hackathon.find({ archived: { $ne: true } }, { _id: 1 }).lean()).map((x) => String(x._id));
-  const load = await Assignment.aggregate([{ $match: { hackathonId: { $in: activeIds }, status: { $ne: "declined" } } }, { $group: { _id: "$judgeEmail", n: { $sum: 1 } } }]);
+  const load = await Assignment.aggregate([{ $match: { hackathonId: { $in: activeIds } } }, { $group: { _id: "$judgeEmail", n: { $sum: 1 } } }]);
   const loadOf = (e) => load.find((l) => l._id === e)?.n || 0;
   const ranked = judges
-    .map((j) => ({ j, cats: sharedCategories(j, h), matches: specializationMatches(j.specializations, h) }))
-    .filter((r) => r.cats.length)
-    .sort((a, b) => b.cats.length - a.cats.length || b.matches.length - a.matches.length || loadOf(a.j.email) - loadOf(b.j.email));
+    .map((j) => ({ j, matches: specializationMatches(j.specializations, h) }))
+    .filter((r) => r.matches.length)
+    .sort((a, b) => b.matches.length - a.matches.length || loadOf(a.j.email) - loadOf(b.j.email));
   const picked = ranked.slice(0, need);
-  for (const { j } of picked) await sendJudgeRequest(j, h, actor);
+  for (const { j } of picked) {
+    await Assignment.updateOne({ hackathonId: req.params.id, judgeEmail: j.email }, { hackathonId: req.params.id, judgeEmail: j.email }, { upsert: true });
+    notifyAssignedJudge(j, h);
+  }
   res.json({
-    assigned: picked.map(({ j, cats }) => ({ email: j.email, name: j.name, matches: cats })),
+    assigned: picked.map(({ j, matches }) => ({ email: j.email, name: j.name, matches })),
     message: picked.length < need
-      ? `Sent ${picked.length} judging request(s) — no more active judges in ${hackathonCategories(h).join(", ")}.`
-      : `Sent ${picked.length} judging request(s) to judges in ${hackathonCategories(h).join(", ")}.`,
+      ? `Only ${picked.length} matching judge(s) available — assign the rest by hand.`
+      : `Assigned ${picked.length} judge(s) by specialization.`,
   });
 }));
 
@@ -1768,10 +1683,6 @@ app.post("/api/mentor-assignments", requireAuth, requireRole("organizer", "admin
   }
   const mentor = await Users.findOne({ email }).lean();
   if (!mentor || mentor.role !== "mentor") return fail(res, 400, "That account isn't a mentor.");
-  if (mentor.status !== "Active") return fail(res, 400, `${mentor.name}'s account isn't active.`);
-  const mh = validObjectId(hackathonId) ? await Hackathon.findById(hackathonId).lean() : null;
-  if (!mh) return fail(res, 404, "Hackathon not found.");
-  if (!sharedCategories(mentor, mh).length) return fail(res, 400, categoryMismatch(mentor, mh, "mentor"));
   const before = await MentorAssignment.findOne({ hackathonId }).lean();
   const a = await MentorAssignment.findOneAndUpdate(
     { hackathonId },
@@ -1873,7 +1784,7 @@ async function eligibleRecipients(h, closingAdmin) {
     }
   }
   const judgedBy = new Set(evals.map((e) => norm(e.judgeEmail)));
-  for (const a of await Assignment.find({ hackathonId: hid, ...ACTIVE_JUDGE }).lean()) {
+  for (const a of await Assignment.find({ hackathonId: hid }).lean()) {
     if (judgedBy.has(norm(a.judgeEmail))) add(a.judgeEmail, "judge");
   }
   const ma = await MentorAssignment.findOne({ hackathonId: hid }).lean();
@@ -1890,15 +1801,39 @@ async function eligibleRecipients(h, closingAdmin) {
     .filter((r) => r.role === "admin" ? r.user.role === "admin" : r.role === "participant" ? r.user.role === "participant" : r.user.role === r.role);
 }
 
-const newCertCode = () => "HH-" + crypto.randomBytes(4).toString("hex").toUpperCase().replace(/(.{4})(.{4})/, "$1-$2");
+// Certificate IDs are unique and say which role they were issued for, e.g.
+//   HH-PAR-2026-7F3A-91C2 (participant)   HH-WIN-2026-… (1st–3rd place participant)
+//   HH-JDG-… judge · HH-MEN-… mentor · HH-ORG-… organizer · HH-ADM-… admin
+// so the same person gets a different ID for each role they held in a hackathon.
+const CERT_ROLE_PREFIX = { participant: "PAR", judge: "JDG", mentor: "MEN", organizer: "ORG", admin: "ADM" };
+const newCertCode = (role, place) => {
+  const prefix = role === "participant" && place ? "WIN" : (CERT_ROLE_PREFIX[role] || "GEN");
+  const rand = crypto.randomBytes(4).toString("hex").toUpperCase().replace(/(.{4})(.{4})/, "$1-$2");
+  return `HH-${prefix}-${new Date().getFullYear()}-${rand}`;
+};
+// Digital seal over the fields that make the certificate what it is.
+const certSignature = (c) => crypto.createHmac("sha256", JWT_SECRET)
+  .update([c.code, norm(c.recipientEmail), c.recipientName, c.role, c.place || "", String(c.hackathonId), c.hackathonTitle].join("|"))
+  .digest("hex");
+const certSealOk = (c) => !!c.signature && c.signature === certSignature(c);
+// The default signature printed on every certificate (same for everyone, set once in .env).
+const CERT_SIGNER = {
+  name: process.env.CERT_SIGNER_NAME || "Hackathon Director",
+  title: process.env.CERT_SIGNER_TITLE || "SmartHack Organizing Committee",
+};
 const certPdfFor = (c) => buildCertificatePdf({
   recipientName: c.recipientName, role: c.role, place: c.place, hackathonTitle: c.hackathonTitle,
   startDate: c.startDate, endDate: c.endDate, location: c.location, teamName: c.teamName,
   projectTitle: c.projectTitle, issuedAt: c.createdAt || new Date(), code: c.code,
+  signerName: CERT_SIGNER.name, signerTitle: CERT_SIGNER.title,
+  seal: c.signature ? c.signature.slice(0, 16).toUpperCase() : "",
 });
 const certFileName = (c) => `HackHub-Certificate-${String(c.hackathonTitle || "hackathon").replace(/[^A-Za-z0-9]+/g, "-")}-${c.role}.pdf`;
 const ROLE_LABEL = { participant: "participant", judge: "judge", mentor: "mentor", organizer: "organizer", admin: "admin" };
 
+// Public address of the web app, used for links in emails (set CLIENT_URL in .env when deployed).
+const CLIENT_URL = (process.env.CLIENT_URL || "http://localhost:5173").replace(/\/+$/, "");
+const verifyUrl = (code) => `${CLIENT_URL}/verify-certificate/${encodeURIComponent(code)}`;
 async function emailCertificate(cert) {
   try {
     const user = await Users.findOne({ email: cert.recipientEmail }).lean();
@@ -1907,8 +1842,8 @@ async function emailCertificate(cert) {
     await sendEmail({
       to: cert.recipientEmail,
       subject: `HackHub — Your certificate for ${cert.hackathonTitle} 🎓`,
-      text: `Hi ${name},\n\n"${cert.hackathonTitle}" has officially closed. Thank you for taking part! ${what[0].toUpperCase() + what.slice(1)} is attached as a PDF.\n\nCertificate ID: ${cert.code}\nYou can also download it any time from "My Certificates" on HackHub.\n\n— The HackHub Team`,
-      html: `<p>Hi ${escapeHtml(name)},</p><p><b>${escapeHtml(cert.hackathonTitle)}</b> has officially closed. Thank you for taking part! ${escapeHtml(what[0].toUpperCase() + what.slice(1))} is attached as a PDF.</p><p>Certificate ID: <code>${cert.code}</code><br>You can also download it any time from <b>My Certificates</b> on HackHub.</p><p>— The HackHub Team</p>`,
+      text: `Hi ${name},\n\n"${cert.hackathonTitle}" has officially closed. Thank you for taking part! ${what[0].toUpperCase() + what.slice(1)} is attached as a PDF.\n\nCertificate ID: ${cert.code}\nVerify it: ${verifyUrl(cert.code)}\nYou can also download it any time from "My Certificates" on HackHub.\n\n— The HackHub Team`,
+      html: `<p>Hi ${escapeHtml(name)},</p><p><b>${escapeHtml(cert.hackathonTitle)}</b> has officially closed. Thank you for taking part! ${escapeHtml(what[0].toUpperCase() + what.slice(1))} is attached as a PDF.</p><p>Certificate ID: <code>${cert.code}</code><br>Anyone can verify it at <a href="${escapeHtml(verifyUrl(cert.code))}">${escapeHtml(verifyUrl(cert.code))}</a><br>You can also download it any time from <b>My Certificates</b> on HackHub.</p><p>— The HackHub Team</p>`,
       attachments: [{ filename: certFileName(cert), content: certPdfFor(cert), contentType: "application/pdf" }],
     });
     await Certificate.updateOne({ _id: cert._id }, { emailedAt: new Date(), emailError: "" });
@@ -1921,19 +1856,85 @@ async function emailCertificate(cert) {
 // Creates any missing certificates for a hackathon. Returns the newly created ones.
 async function issueCertificates(h, closingAdmin) {
   const recipients = await eligibleRecipients(h, closingAdmin);
+  // Closed automatically (no admin pressed the button): every active admin oversaw it.
+  if (!closingAdmin) {
+    const have = new Set(recipients.map((r) => `${r.email}|${r.role}`));
+    for (const a of await Users.find({ role: "admin", status: "Active" }).lean()) {
+      const e = norm(a.email);
+      if (!have.has(`${e}|admin`)) recipients.push({ email: e, role: "admin", user: a });
+    }
+  }
   const created = [];
   for (const r of recipients) {
     if (await Certificate.exists({ hackathonId: String(h._id), recipientEmail: r.email, role: r.role })) continue;
-    try {
-      created.push(await Certificate.create({
-        code: newCertCode(), hackathonId: String(h._id), hackathonTitle: h.title,
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const doc = {
+        code: newCertCode(r.role, r.place), hackathonId: String(h._id), hackathonTitle: h.title,
         startDate: h.startDate, endDate: h.endDate, location: h.location,
         recipientEmail: r.email, recipientName: pdfSafeName(r.user.name, r.user.username || r.email.split("@")[0]),
         role: r.role, place: r.place || null, teamName: r.teamName || "", projectTitle: r.projectTitle || "",
-      }));
-    } catch (e) { if (e.code !== 11000) throw e; }
+        issuedBy: closingAdmin ? closingAdmin.email : "system",
+      };
+      doc.signature = certSignature(doc);
+      try { created.push(await Certificate.create(doc)); break; }
+      catch (e) {
+        if (e.code !== 11000) throw e;
+        // Same person+role already has one → stop; a clashing random ID → try a new one.
+        if (await Certificate.exists({ hackathonId: String(h._id), recipientEmail: r.email, role: r.role })) break;
+      }
+    }
   }
   return created;
+}
+
+// Locks a hackathon for good and issues + emails its certificates. Used by the admin's
+// "Close hackathon" button and by the automatic hourly job (closingAdmin = null).
+async function closeAndIssue(h, closingAdmin) {
+  const by = closingAdmin ? closingAdmin.email : "system";
+  const closed = await Hackathon.findOneAndUpdate(
+    { _id: h._id, closed: { $ne: true } },
+    { $set: { closed: true, closedAt: new Date(), closedBy: by, archived: true, archivedAt: h.archivedAt || new Date(), archivedReason: "closed", archivedBy: by } },
+    { new: true }
+  );
+  if (!closed) return null; // someone else closed it first
+  const created = await issueCertificates(closed, closingAdmin);
+  // Email in the background so nobody is kept waiting.
+  (async () => {
+    for (const c of created) {
+      await emailCertificate(c);
+      notify({ email: c.recipientEmail, name: c.recipientName }, {
+        key: `cert-${c._id}`, type: "info", title: "Your certificate is ready 🎓",
+        message: `Your ${c.place ? ["", "1st", "2nd", "3rd"][c.place] + " place" : ROLE_LABEL[c.role]} certificate for "${c.hackathonTitle}" is ready to download. Certificate ID: ${c.code}`,
+        link: "/certificates",
+      });
+    }
+  })().catch((e) => console.error("Certificate mailing:", e.message));
+  const byRole = {};
+  created.forEach((c) => { byRole[c.role] = (byRole[c.role] || 0) + 1; });
+  return { closed, created, byRole };
+}
+
+// Automatic certificates: once a hackathon is complete it is closed and everyone eligible gets
+// their certificate by email, without waiting for an admin. "Complete" means it has ended, its
+// closing date has arrived, and either every project is judged or the judging grace period
+// (AUTO_CLOSE_GRACE_DAYS after the closing date, default 3) is over.
+const AUTO_CLOSE_GRACE_DAYS = Number(process.env.AUTO_CLOSE_GRACE_DAYS ?? 3);
+const AUTO_CERTIFICATES = String(process.env.AUTO_CERTIFICATES ?? "true").toLowerCase() !== "false";
+async function autoCloseCompleted() {
+  if (!AUTO_CERTIFICATES) return [];
+  const today = todayStr();
+  const done = [];
+  const candidates = (await Hackathon.find({ closed: { $ne: true }, archivedReason: { $ne: "deleted" } }).lean())
+    .filter((h) => readyToClose(h, today) && hackathonStatus(h, today) === "Ended");
+  for (const h of candidates) {
+    const unjudged = await Submission.countDocuments({ hackathonId: String(h._id), status: { $ne: "Evaluated" } });
+    const grace = new Date(effectiveClosingDate(h) + "T00:00:00");
+    grace.setDate(grace.getDate() + AUTO_CLOSE_GRACE_DAYS);
+    if (unjudged && grace.toLocaleDateString("en-CA") > today) continue; // judges still have time
+    const out = await closeAndIssue(h, null);
+    if (out) { done.push(out); console.log(`Auto-closed "${h.title}" — ${out.created.length} certificates issued.`); }
+  }
+  return done;
 }
 
 // What closing would do, without doing it (the admin sees this before confirming).
@@ -1971,28 +1972,10 @@ app.post("/api/hackathons/:id/close", requireAuth, requireRole("admin"), wrap(as
   if (unjudged && req.body.confirm !== true) {
     return fail(res, 409, `${unjudged} project${unjudged === 1 ? " hasn't" : "s haven't"} been judged yet. Closing ends judging for good — those teams still get participation certificates.`, { code: "unjudged", unjudged });
   }
-  // Atomic: only one admin can close it.
-  const closed = await Hackathon.findOneAndUpdate(
-    { _id: h._id, closed: { $ne: true } },
-    { $set: { closed: true, closedAt: new Date(), closedBy: actor.email, archived: true, archivedAt: h.archivedAt || new Date(), archivedReason: "closed", archivedBy: actor.email } },
-    { new: true }
-  );
-  if (!closed) return fail(res, 409, "This hackathon is already closed.");
-  const created = await issueCertificates(closed, actor);
-  // Email in the background so the admin isn't kept waiting.
-  (async () => {
-    for (const c of created) {
-      await emailCertificate(c);
-      notify({ email: c.recipientEmail, name: c.recipientName }, {
-        key: `cert-${c._id}`, type: "info", title: "Your certificate is ready 🎓",
-        message: `Your ${c.place ? ["", "1st", "2nd", "3rd"][c.place] + " place" : ROLE_LABEL[c.role]} certificate for "${c.hackathonTitle}" is ready to download.`,
-        link: "/certificates",
-      });
-    }
-  })().catch((e) => console.error("Certificate mailing:", e.message));
-  const byRole = {};
-  created.forEach((c) => { byRole[c.role] = (byRole[c.role] || 0) + 1; });
-  res.json({ ok: true, hackathon: toClient(closed), certificates: created.length, byRole });
+  // Atomic: only one admin (or the automatic job) can close it.
+  const out = await closeAndIssue(h, actor);
+  if (!out) return fail(res, 409, "This hackathon is already closed.");
+  res.json({ ok: true, hackathon: toClient(out.closed), certificates: out.created.length, byRole: out.byRole });
 }));
 
 // My certificates (admins can list a hackathon's, or everyone's).
@@ -2017,11 +2000,27 @@ app.get("/api/certificates/:id/pdf", requireAuth, wrap(async (req, res) => {
   res.send(certPdfFor(c));
 }));
 // Public verification: anyone holding a certificate ID can check it's genuine.
+// Shows the holder's name, role, hackathon and whether the certificate is valid.
 app.get("/api/certificates/verify/:code", wrap(async (req, res) => {
-  const c = await Certificate.findOne({ code: String(req.params.code || "").trim().toUpperCase() }).lean();
+  const code = String(req.params.code || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!/^HH-[A-Z0-9-]{6,40}$/.test(code)) return res.status(400).json({ valid: false, error: "That doesn't look like a HackHub certificate ID (it starts with HH-)." });
+  const c = await Certificate.findOne({ code }).lean();
   if (!c) return res.status(404).json({ valid: false, error: "No certificate has this ID." });
-  res.json({ valid: true, code: c.code, recipientName: c.recipientName, role: c.role, place: c.place,
-    hackathonTitle: c.hackathonTitle, startDate: c.startDate, endDate: c.endDate, issuedAt: c.createdAt });
+  // Older certificates (issued before the digital seal existed) have no signature: still genuine.
+  const sealOk = c.signature ? certSealOk(c) : null;
+  const valid = !c.revoked && sealOk !== false;
+  const validity = c.revoked ? "Revoked" : sealOk === false ? "Invalid — the record has been altered" : "Valid";
+  res.json({ valid, validity, digitallySigned: sealOk === true, code: c.code, recipientName: c.recipientName,
+    role: c.role, place: c.place, teamName: c.teamName, projectTitle: c.projectTitle,
+    hackathonTitle: c.hackathonTitle, startDate: c.startDate, endDate: c.endDate, location: c.location,
+    issuedAt: c.createdAt, signedBy: { name: CERT_SIGNER.name, title: CERT_SIGNER.title } });
+}));
+// Admin: revoke / restore a certificate (verification then shows it as revoked).
+app.patch("/api/certificates/:id/revoke", requireAuth, requireRole("admin"), wrap(async (req, res) => {
+  if (!validObjectId(req.params.id)) return fail(res, 404, "Certificate not found.");
+  const c = await Certificate.findByIdAndUpdate(req.params.id, { revoked: req.body.revoked !== false }, { new: true }).lean();
+  if (!c) return fail(res, 404, "Certificate not found.");
+  res.json(toClient(c));
 }));
 // Admin: email a certificate again (e.g. after fixing SMTP settings).
 app.post("/api/certificates/:id/resend", requireAuth, requireRole("admin"), wrap(async (req, res) => {
@@ -2157,6 +2156,179 @@ app.delete("/api/mentor-messages/:id", requireAuth, wrap(async (req, res) => {
 }));
 
 // ════════════════════════════════════════════════════════════════════════════
+//  Private file sharing — participants ⇄ their assigned mentor
+// ════════════════════════════════════════════════════════════════════════════
+// Who is on the other side of the exchange for this user in this hackathon.
+async function fileShareContext(actor, hackathonId) {
+  if (!actor || !validObjectId(hackathonId)) return { ok: false, status: 404, error: "Hackathon not found." };
+  const h = await Hackathon.findById(hackathonId).lean();
+  if (!h) return { ok: false, status: 404, error: "Hackathon not found." };
+  const hid = String(h._id);
+  const ma = await MentorAssignment.findOne({ hackathonId: hid }).lean();
+  const mentorEmail = norm(ma?.mentorEmail);
+  const me = norm(actor.email);
+  if (actor.role === "mentor") {
+    if (mentorEmail !== me) return { ok: false, status: 403, error: "You're not the mentor of this hackathon." };
+    return { ok: true, h, mode: "mentor", mentorEmail };
+  }
+  if (actor.role === "participant") {
+    if (!(await isRegistered(hid, me))) return { ok: false, status: 403, error: "Join this hackathon to share files with its mentor." };
+    return { ok: true, h, mode: "participant", mentorEmail };
+  }
+  if (actor.role === "admin" || (actor.role === "organizer" && (await canManageHackathon(actor, hid)))) {
+    return { ok: true, h, mode: "moderator", mentorEmail };
+  }
+  return { ok: false, status: 403, error: "You can't view this hackathon's shared files." };
+}
+const shareOut = (f) => {
+  const o = toClient(f);
+  if (o.updatedAt instanceof Date) o.updatedAt = o.updatedAt.getTime();
+  return o;
+};
+
+// The people this user can send files to (mentor ⇢ participants & teams, participant ⇢ mentor).
+app.get("/api/file-shares/contacts", requireAuth, wrap(async (req, res) => {
+  const actor = await loadActor(req);
+  const ctx = await fileShareContext(actor, req.query.hackathonId);
+  if (!ctx.ok) return fail(res, ctx.status, ctx.error);
+  const hid = String(ctx.h._id);
+  const mentor = ctx.mentorEmail ? await Users.findOne({ email: ctx.mentorEmail }).lean() : null;
+  const out = { mode: ctx.mode, hackathon: { id: hid, title: ctx.h.title, closed: !!ctx.h.closed },
+    mentor: mentor ? { email: norm(mentor.email), name: mentor.name } : null, participants: [], teams: [] };
+  if (ctx.mode !== "participant") {
+    const emails = await registeredEmails(hid);
+    const users = await Users.find({ email: { $in: emails.map(norm) } }).lean();
+    const teams = await Team.find({ hackathonId: hid }).lean();
+    out.participants = users.filter((u) => u.status !== "Blocked").map((u) => {
+      const t = teams.find((x) => x.members.includes(norm(u.email)));
+      return { email: norm(u.email), name: u.name, teamId: t ? String(t._id) : "", teamName: t?.name || "" };
+    }).sort((a, b) => a.name.localeCompare(b.name));
+    out.teams = teams.map((t) => ({ id: String(t._id), name: t.name, members: t.members }));
+  }
+  res.json(out);
+}));
+
+// List the shares this user sent or received (moderators see all of the hackathon's).
+app.get("/api/file-shares", requireAuth, wrap(async (req, res) => {
+  const actor = await loadActor(req);
+  const ctx = await fileShareContext(actor, req.query.hackathonId);
+  if (!ctx.ok) return fail(res, ctx.status, ctx.error);
+  const me = norm(actor.email);
+  const q = { hackathonId: String(ctx.h._id), fileId: { $ne: "" } };
+  if (ctx.mode !== "moderator") q.$or = [{ senderEmail: me }, { recipientEmails: me }];
+  res.json((await FileShare.find(q).sort({ createdAt: -1 }).lean()).map(shareOut));
+}));
+
+// Send one file. Body: { hackathonId, name, data (data URL), note?, to?: [emails], teamId? }
+//  • participant: always goes to the hackathon's assigned mentor (`to` is ignored)
+//  • mentor: `to` = participant emails registered in the hackathon, or `teamId` = a whole team
+app.post("/api/file-shares", requireAuth, requireRole("participant", "mentor"), wrap(async (req, res) => {
+  const actor = await loadActor(req);
+  const ctx = await fileShareContext(actor, req.body.hackathonId);
+  if (!ctx.ok) return fail(res, ctx.status, ctx.error);
+  if (ctx.h.closed) return fail(res, 409, "This hackathon is closed, so files can no longer be shared.");
+  const note = String(req.body.note || "").trim();
+  if (note.length > 1000) return fail(res, 400, "The note is too long (max 1000 characters).");
+  const { name, data } = req.body;
+  const check = validateMentorFile(name, data); // allowed types, size and real file contents
+  if (check.problem) return fail(res, 400, check.problem);
+  const hid = String(ctx.h._id);
+  let recipients = [], teamId = "", teamName = "";
+  if (ctx.mode === "participant") {
+    if (!ctx.mentorEmail) return fail(res, 409, "This hackathon doesn't have a mentor assigned yet.");
+    recipients = [ctx.mentorEmail];
+  } else {
+    if (req.body.teamId) {
+      const t = validObjectId(req.body.teamId) ? await Team.findOne({ _id: req.body.teamId, hackathonId: hid }).lean() : null;
+      if (!t) return fail(res, 404, "Team not found in this hackathon.");
+      recipients = t.members.map(norm); teamId = String(t._id); teamName = t.name;
+    } else {
+      const wanted = [...new Set((Array.isArray(req.body.to) ? req.body.to : [req.body.to]).map(norm).filter(Boolean))];
+      if (!wanted.length) return fail(res, 400, "Choose who should receive the file.");
+      const registered = new Set((await registeredEmails(hid)).map(norm));
+      const outsider = wanted.find((e) => !registered.has(e));
+      if (outsider) return fail(res, 403, `${outsider} isn't a participant of this hackathon.`);
+      recipients = wanted;
+    }
+    if (!recipients.length) return fail(res, 400, "That team has no members.");
+  }
+  const mime = (String(data).match(/^data:([^;,]*)/) || [])[1] || "application/octet-stream";
+  const share = await FileShare.create({
+    hackathonId: hid, senderEmail: norm(actor.email), senderName: actor.name, senderRole: ctx.mode,
+    recipientEmails: recipients, teamId, teamName, note, name, mimeType: mime, size: check.bytes, kind: fileKind(name),
+  });
+  try {
+    const f = await MentorFile.create({ messageId: `share:${share._id}`, hackathonId: hid, name, mimeType: mime, size: check.bytes, data });
+    share.fileId = String(f._id);
+    await share.save();
+  } catch (e) {
+    await FileShare.deleteOne({ _id: share._id });
+    throw e;
+  }
+  const link = `/shared-files/${hid}`;
+  notifyEmails(recipients, {
+    key: `share-${share._id}`, type: "info",
+    title: ctx.mode === "participant" ? `New file from ${actor.name} 📎` : `Your mentor ${actor.name} sent you a file 📎`,
+    message: `${ctx.h.title}: "${name}"${note ? ` — ${note.length > 120 ? note.slice(0, 120) + "…" : note}` : ""}`,
+    link, email: { subject: `HackHub — New shared file for ${ctx.h.title}` },
+  });
+  res.json(shareOut(share));
+}));
+
+// Admin overview: every file shared between mentors and participants, across all hackathons.
+app.get("/api/admin/file-shares", requireAuth, requireRole("admin"), wrap(async (req, res) => {
+  const q = { fileId: { $ne: "" } };
+  if (req.query.hackathonId) q.hackathonId = String(req.query.hackathonId);
+  const shares = await FileShare.find(q).sort({ createdAt: -1 }).lean();
+  const hackathons = await Hackathon.find({ _id: { $in: [...new Set(shares.map((s) => s.hackathonId))].filter(validObjectId) } }).lean();
+  const titleOf = new Map(hackathons.map((h) => [String(h._id), h.title]));
+  const emails = [...new Set(shares.flatMap((s) => [s.senderEmail, ...s.recipientEmails]))];
+  const users = await Users.find({ email: { $in: emails } }).lean();
+  const nameOf = new Map(users.map((u) => [norm(u.email), u.name]));
+  res.json(shares.map((s) => ({
+    ...shareOut(s),
+    hackathonTitle: titleOf.get(s.hackathonId) || "Deleted hackathon",
+    senderName: nameOf.get(s.senderEmail) || s.senderName || s.senderEmail,
+    recipients: s.recipientEmails.map((e) => ({ email: e, name: nameOf.get(e) || e })),
+  })));
+}));
+
+// Download a shared file (sender, recipients, or a moderator of the hackathon).
+app.get("/api/file-shares/:id/download", requireAuth, wrap(async (req, res) => {
+  const share = validObjectId(req.params.id) ? await FileShare.findById(req.params.id).lean() : null;
+  if (!share || !share.fileId) return fail(res, 404, "File not found.");
+  const actor = await loadActor(req);
+  const me = norm(actor?.email);
+  const involved = share.senderEmail === me || share.recipientEmails.includes(me);
+  if (!involved) {
+    const ctx = await fileShareContext(actor, share.hackathonId);
+    if (!ctx.ok || ctx.mode !== "moderator") return fail(res, 403, "This file wasn't shared with you.");
+  }
+  const f = await MentorFile.findById(share.fileId).lean();
+  if (!f) return fail(res, 404, "File not found.");
+  const buf = Buffer.from(String(f.data).split(",")[1] || "", "base64");
+  if (share.recipientEmails.includes(me)) await FileShare.updateOne({ _id: share._id }, { $addToSet: { downloadedBy: me } });
+  res.setHeader("Content-Type", f.mimeType || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${String(f.name).replace(/[^\w.\- ]+/g, "_")}"`);
+  res.setHeader("Content-Length", buf.length);
+  res.send(buf);
+}));
+
+// Delete a share (its sender, or a moderator).
+app.delete("/api/file-shares/:id", requireAuth, wrap(async (req, res) => {
+  const share = validObjectId(req.params.id) ? await FileShare.findById(req.params.id).lean() : null;
+  if (!share) return res.json({ ok: true });
+  const actor = await loadActor(req);
+  if (share.senderEmail !== norm(actor?.email)) {
+    const ctx = await fileShareContext(actor, share.hackathonId);
+    if (!ctx.ok || ctx.mode !== "moderator") return fail(res, 403, "You can only delete files you sent.");
+  }
+  if (share.fileId) await MentorFile.deleteOne({ _id: share.fileId });
+  await FileShare.deleteOne({ _id: share._id });
+  res.json({ ok: true });
+}));
+
+// ════════════════════════════════════════════════════════════════════════════
 //  Member 2 — Mentor history (admin search)
 // ════════════════════════════════════════════════════════════════════════════
 async function mentorActivity(email) {
@@ -2223,88 +2395,6 @@ app.get("/api/mentors/:email/history", requireAuth, requireRole("admin"), wrap(a
     ...a.posts.map((p) => ({ at: new Date(p.createdAt).getTime(), kind: "Discussion post", hackathon: titleOf(p.hackathonId), text: p.message })),
   ].sort((x, y) => y.at - x.at).slice(0, 30);
   res.json({ mentor: mapUser(u), hackathons, recent, certificates: a.certs.length });
-}));
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Member 2 — Judge history (admin search)
-// ════════════════════════════════════════════════════════════════════════════
-// Sum of one evaluation's criterion scores (same rule as the leaderboard).
-const evaluationTotal = (ev) => (ev.scores && typeof ev.scores === "object" && Object.keys(ev.scores).length)
-  ? Object.values(ev.scores).reduce((s, v) => s + (Number(v) || 0), 0)
-  : (Number(ev.innovation) || 0) + (Number(ev.design) || 0) + (Number(ev.functionality) || 0);
-async function judgeActivity(email) {
-  const e = norm(email);
-  const [requests, evaluations, certs] = await Promise.all([
-    Assignment.find({ judgeEmail: e }).lean(),
-    Evaluation.find({ judgeEmail: e }).lean(),
-    Certificate.find({ recipientEmail: e, role: "judge" }).lean(),
-  ]);
-  const subIds = [...new Set(evaluations.map((x) => x.submissionId))].filter(validObjectId);
-  const subs = await Submission.find({ _id: { $in: subIds } }, { fileData: 0 }).lean();
-  const subById = new Map(subs.map((x) => [String(x._id), x]));
-  return { requests, evaluations, certs, subById };
-}
-// Requests with no status come from before requests existed and count as accepted.
-const requestStatus = (a) => a.status || "accepted";
-// List/search judges by name, email, organization, category or specialization.
-app.get("/api/judges", requireAuth, requireRole("admin"), wrap(async (req, res) => {
-  const q = String(req.query.q || "").trim().toLowerCase();
-  const judges = await Users.find({ role: "judge" }).lean();
-  const hits = judges.filter((u) => !q || [u.name, u.email, u.username, u.organization, ...(u.categories || []), ...(u.specializations || [])]
-    .some((v) => String(v || "").toLowerCase().includes(q)));
-  const rows = [];
-  for (const u of hits) {
-    const a = await judgeActivity(u.email);
-    const accepted = a.requests.filter((r) => requestStatus(r) === "accepted");
-    const totals = a.evaluations.map(evaluationTotal);
-    rows.push({
-      ...mapUser(u),
-      hackathonsCount: new Set(accepted.map((r) => r.hackathonId)).size,
-      evaluationsCount: a.evaluations.length,
-      pendingRequests: a.requests.filter((r) => requestStatus(r) === "pending").length,
-      declinedRequests: a.requests.filter((r) => requestStatus(r) === "declined").length,
-      averageScore: totals.length ? Math.round((totals.reduce((s, v) => s + v, 0) / totals.length) * 10) / 10 : null,
-      lastActive: Math.max(0, ...[...a.evaluations, ...a.requests].map((x) => new Date(x.updatedAt || x.createdAt || 0).getTime())) || null,
-    });
-  }
-  rows.sort((x, y) => (y.lastActive || 0) - (x.lastActive || 0) || x.name.localeCompare(y.name));
-  res.json(rows);
-}));
-// One judge's full judging history.
-app.get("/api/judges/:email/history", requireAuth, requireRole("admin"), wrap(async (req, res) => {
-  const u = await Users.findOne({ email: norm(req.params.email), role: "judge" }).lean();
-  if (!u) return fail(res, 404, "Judge not found.");
-  const a = await judgeActivity(u.email);
-  const hackIdOfEval = (ev) => a.subById.get(ev.submissionId)?.hackathonId;
-  const ids = [...new Set([...a.requests.map((x) => x.hackathonId), ...a.evaluations.map(hackIdOfEval)])].filter(validObjectId);
-  const hacks = await Hackathon.find({ _id: { $in: ids } }).lean();
-  const subCounts = await Submission.aggregate([{ $match: { hackathonId: { $in: ids } } }, { $group: { _id: "$hackathonId", n: { $sum: 1 } } }]);
-  const subsIn = (hid) => subCounts.find((c) => c._id === hid)?.n || 0;
-  const today = todayStr();
-  const hackathons = hacks.map((h) => {
-    const hid = String(h._id);
-    const req = a.requests.find((r) => r.hackathonId === hid);
-    const evals = a.evaluations.filter((ev) => hackIdOfEval(ev) === hid);
-    const totals = evals.map(evaluationTotal);
-    return {
-      id: hid, title: h.title, startDate: h.startDate, endDate: h.endDate, categories: hackathonCategories(h),
-      status: hackathonStatus(h, today), closed: !!h.closed,
-      request: req ? requestStatus(req) : null, declineReason: req?.declineReason || "",
-      evaluated: evals.length, submissions: subsIn(hid),
-      averageScore: totals.length ? Math.round((totals.reduce((s, v) => s + v, 0) / totals.length) * 10) / 10 : null,
-      certificate: a.certs.find((c) => c.hackathonId === hid)?.code || null,
-    };
-  }).sort((x, y) => (y.startDate || "").localeCompare(x.startDate || ""));
-  const titleOf = (id) => hacks.find((h) => String(h._id) === id)?.title || "Unknown hackathon";
-  const REQ_KIND = { pending: "Judging request received", accepted: "Accepted a judging request", declined: "Declined a judging request" };
-  const recent = [
-    ...a.evaluations.map((ev) => {
-      const sub = a.subById.get(ev.submissionId);
-      return { at: new Date(ev.createdAt).getTime(), kind: `Evaluated "${sub?.projectTitle || "a project"}" — ${evaluationTotal(ev)} pts`, hackathon: titleOf(sub?.hackathonId), text: ev.feedback || "" };
-    }),
-    ...a.requests.map((r) => ({ at: new Date(r.respondedAt || r.requestedAt || r.createdAt).getTime(), kind: REQ_KIND[requestStatus(r)], hackathon: titleOf(r.hackathonId), text: requestStatus(r) === "declined" ? r.declineReason : "" })),
-  ].sort((x, y) => y.at - x.at).slice(0, 30);
-  res.json({ judge: mapUser(u), hackathons, recent, certificates: a.certs.length, evaluations: a.evaluations.length });
 }));
 
 // ════════════════════════════════════════════════════════════════════════════

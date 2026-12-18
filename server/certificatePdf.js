@@ -106,11 +106,44 @@ export function certificateWording({ role, place, hackathonTitle, teamName, proj
   }
 }
 
+// The predefined handwritten signature, drawn as vector strokes so it is crisp at any zoom
+// and exactly the same on every certificate. Sits above the left signature line.
+function drawSignature(ops, color) {
+  ops.push("q", `${rgb(color)} RG`, "1.3 w 1 J 1 j");
+  ops.push([
+    "142 121 m",
+    "150 150 164 154 160 129 c",
+    "157 113 170 116 178 132 c",
+    "186 148 197 141 192 124 c",
+    "189 115 204 118 212 133 c",
+    "218 146 229 144 226 126 c",
+    "224 114 240 116 250 130 c",
+    "258 141 268 140 272 126 c",
+    "275 116 289 117 302 129 c",
+    "S",
+    "152 117 m 200 107 262 109 314 121 c S",
+    "236 140 m 240 142 243 141 244 138 c S",
+  ].join("\n"));
+  ops.push("Q");
+}
+// A small circular seal (two rings) centred on (cx, cy).
+function drawSeal(ops, cx, cy, ring, inner) {
+  const circle = (r) => {
+    const k = 0.5523 * r;
+    return `${cx + r} ${cy} m ${cx + r} ${cy + k} ${cx + k} ${cy + r} ${cx} ${cy + r} c ` +
+      `${cx - k} ${cy + r} ${cx - r} ${cy + k} ${cx - r} ${cy} c ` +
+      `${cx - r} ${cy - k} ${cx - k} ${cy - r} ${cx} ${cy - r} c ` +
+      `${cx + k} ${cy - r} ${cx + r} ${cy - k} ${cx + r} ${cy} c`;
+  };
+  ops.push("q", `${rgb(ring)} RG`, "2 w", circle(30), "S", `${rgb(inner)} RG`, "0.7 w", circle(25), "S", "Q");
+}
+
 /**
  * @param {object} c
  *   recipientName, role ("participant"|"judge"|"mentor"|"organizer"|"admin"),
  *   place (1|2|3|null), hackathonTitle, startDate, endDate, location,
- *   teamName, projectTitle, issuedAt (Date), code (verification code)
+ *   teamName, projectTitle, issuedAt (Date), code (verification code),
+ *   signerName, signerTitle (the default signature's caption), seal (digital-seal fingerprint)
  * @returns {Buffer}
  */
 export function buildCertificatePdf(c) {
@@ -161,18 +194,28 @@ export function buildCertificatePdf(c) {
   const when = [c.startDate && c.endDate ? `${c.startDate} to ${c.endDate}` : "", c.location || ""].filter(Boolean).join("  |  ");
   if (when) center(when, y - 6, "F3", 13, grey);
 
-  // Signature blocks
+  // Signature blocks. Left: the default digital signature (identical on every certificate),
+  // with the authorized signatory's name and position under the line. Right: date of issue.
   const sigY = 112;
   line(120, sigY, 320, sigY, 0.8, navy);
   line(W - 320, sigY, W - 120, sigY, 0.8, navy);
-  text("HackHub Administration", 220 - textWidth("HackHub Administration", "F1", 11) / 2, sigY - 16, "F1", 11, grey);
-  const issued = (c.issuedAt instanceof Date ? c.issuedAt : new Date()).toISOString().slice(0, 10);
+  drawSignature(ops, navy);
+  const signerName = c.signerName || "Hackathon Director";
+  const signerTitle = c.signerTitle || "SmartHack Organizing Committee";
+  text(signerName, 220 - textWidth(signerName, "F2", 11) / 2, sigY - 15, "F2", 11, navy);
+  text(signerTitle, 220 - textWidth(signerTitle, "F1", 9.5) / 2, sigY - 28, "F1", 9.5, grey);
+  const issued = (c.issuedAt instanceof Date ? c.issuedAt : new Date(c.issuedAt || Date.now())).toISOString().slice(0, 10);
   text("Date of issue", W - 220 - textWidth("Date of issue", "F1", 11) / 2, sigY - 16, "F1", 11, grey);
   text(issued, W - 220 - textWidth(issued, "F2", 16) / 2, sigY + 8, "F2", 16, navy);
-  text("HackHub", 220 - textWidth("HackHub", "F4", 20) / 2, sigY + 8, "F4", 20, navy);
 
-  // Verification code
-  if (c.code) center(`Certificate ID: ${c.code}  -  verify at /verify-certificate/${c.code}`, 48, "F1", 9, grey);
+  // Round "digitally signed" seal between the two blocks
+  drawSeal(ops, W / 2, 104, isWinner ? gold : blue, navy);
+  center("DIGITALLY", 109, "F2", 7, navy);
+  center("SIGNED", 100, "F2", 7, navy);
+
+  // Verification code + seal fingerprint
+  if (c.code) center(`Certificate ID: ${c.code}  -  verify at /verify-certificate/${c.code}`, 52, "F1", 9, grey);
+  if (c.seal) center(`Digital seal: ${c.seal}`, 40, "F1", 7.5, grey);
 
   const content = ops.join("\n");
 

@@ -199,13 +199,9 @@ export function hackathonProblems(input, existingId = null) {
 }
 // Earliest free dates (same length) at this location — i.e. not overlapping any active hackathon
 // that uses the same location — or null.
-// Earliest free dates for an event at `location` in `categories`: only hackathons at the same
-// location or sharing a category block days (the others may run in parallel).
-const normLoc = (s) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
-export function freeSlotFor(startDate, endDate, location, existingId = null, categories = []) {
-  const mine = (categories || []).map((c) => c.toLowerCase());
-  const others = cache.hackathons.filter((h) => h.id !== existingId && !isArchived(h) &&
-    (normLoc(h.location) === normLoc(location) || hackathonCategories(h).some((c) => mine.includes(c.toLowerCase()))));
+const sameLocation = (a, b) => (a || "").trim().toLowerCase().replace(/\s+/g, " ") === (b || "").trim().toLowerCase().replace(/\s+/g, " ");
+export function freeSlotFor(startDate, endDate, location, existingId = null) {
+  const others = cache.hackathons.filter((h) => h.id !== existingId && !isArchived(h) && sameLocation(h.location, location));
   return suggestFreeSlot(startDate, endDate, others);
 }
 // Resolves with the saved hackathon, or rejects with the server's explanation.
@@ -586,69 +582,23 @@ export function deleteSubmission(id) {
 }
 
 // ---------- Judge Assignments ----------
-// Organizers send judges a request; it only counts once the judge accepts. Rows from before
-// requests existed have no status and count as accepted.
-export const isAcceptedJudge = (a) => !!a && a.status !== "pending" && a.status !== "declined";
-export function getAssignments() { return cache.assignments.filter(isAcceptedJudge); }
+export function getAssignments() { return cache.assignments.slice(); }
 export function judgesForHackathon(hackathonId) {
   return cache.assignments
-    .filter((a) => a.hackathonId === hackathonId && a.judgeEmail && isAcceptedJudge(a))
+    .filter((a) => a.hackathonId === hackathonId && a.judgeEmail)
     .map((a) => a.judgeEmail);
 }
-// Every request for a hackathon (accepted, pending, declined), for organizers to follow up.
-export function judgeRequestsForHackathon(hackathonId) {
-  return cache.assignments.filter((a) => a.hackathonId === hackathonId && a.judgeEmail);
-}
-// The logged-in judge's requests that still need an answer, newest first.
-export function myPendingJudgeRequests() {
-  const me = currentUser();
-  if (!me) return [];
-  const m = me.email.trim().toLowerCase();
-  return cache.assignments
-    .filter((a) => (a.judgeEmail || "").toLowerCase() === m && a.status === "pending")
-    .map((a) => ({ request: a, hackathon: getHackathon(a.hackathonId) }))
-    .filter((r) => r.hackathon)
-    .sort((x, y) => String(y.request.requestedAt || "").localeCompare(String(x.request.requestedAt || "")));
-}
-export async function respondToJudgeRequest(id, decision, reason = "") {
-  const row = await api.post(`/api/assignments/${id}/respond`, { decision, reason });
-  cache.assignments = cache.assignments.map((a) => (a.id === id ? row : a));
-  return row;
-}
-
-// ---------- Categories of judges & mentors ----------
-// Judges and mentors belong to categories and can only be put on hackathons in one of them.
-const lower = (x) => String(x || "").toLowerCase();
-export function sharedCategoriesWith(user, hackathon) {
-  const mine = (user?.categories || []).map(lower);
-  return hackathonCategories(hackathon).filter((c) => mine.includes(lower(c)));
-}
-export function staffInCategory(category, role) {
-  return cache.users
-    .filter((u) => u.role === role && (!category || (u.categories || []).some((c) => lower(c) === lower(category))))
-    .sort((a, b) => (a.fullName || a.name || "").localeCompare(b.fullName || b.name || ""));
-}
-export const staffWithoutCategory = (role) => cache.users.filter((u) => u.role === role && !(u.categories || []).length);
-export function eligibleMentorsFor(hackathonId) {
-  const h = getHackathon(hackathonId);
-  return cache.users
-    .filter((u) => u.role === "mentor" && (u.status || "Active") === "Active" && sharedCategoriesWith(u, h).length)
-    .sort((a, b) => (a.fullName || "").localeCompare(b.fullName || ""));
-}
-export const setStaffCategories = (email, categories) => setOrganizerCategories(email, categories);
 export function judgeForHackathon(hackathonId) {
   return judgesForHackathon(hackathonId)[0];
 }
-// Sends a judging request (or re-sends one the judge declined). Resolves once the server answers.
 export function addJudge(hackathonId, judgeEmail) {
   const email = (judgeEmail || "").trim().toLowerCase();
-  if (!email) return Promise.resolve();
-  const existing = cache.assignments.find((a) => a.hackathonId === hackathonId && (a.judgeEmail || "").toLowerCase() === email);
-  if (existing && existing.status !== "declined") return Promise.resolve(existing);
-  if (!existing) cache.assignments.push({ id: "tmp-" + Math.random(), hackathonId, judgeEmail: email, status: "pending" });
-  return api.post("/api/assignments", { hackathonId, judgeEmail: email })
-    .then((row) => { refreshAssignments(); return row; })
-    .catch((e) => { refreshAssignments(); throw e; });
+  if (!email) return;
+  if (cache.assignments.some((a) => a.hackathonId === hackathonId && (a.judgeEmail || "").toLowerCase() === email)) return;
+  cache.assignments.push({ id: "tmp-" + Math.random(), hackathonId, judgeEmail: email });
+  api.post("/api/assignments", { hackathonId, judgeEmail: email })
+    .then(() => refreshAssignments())
+    .catch(() => refreshAssignments());
 }
 // A judge who has already scored something in this hackathon can't be removed from it.
 export function removeJudge(hackathonId, judgeEmail) {
@@ -679,7 +629,7 @@ export function submissionsForJudge() {
   if (!me) return [];
   const m = me.email.trim().toLowerCase();
   const myHackIds = new Set(
-    cache.assignments.filter((a) => (a.judgeEmail || "").toLowerCase() === m && isAcceptedJudge(a)).map((a) => a.hackathonId)
+    cache.assignments.filter((a) => (a.judgeEmail || "").toLowerCase() === m).map((a) => a.hackathonId)
   );
   return cache.submissions
     .filter((s) => myHackIds.has(s.hackathonId))
@@ -692,9 +642,9 @@ export function assignMentor(hackathonId, mentorEmail) {
   const email = (mentorEmail || "").trim().toLowerCase();
   cache.mentorAssignments = cache.mentorAssignments.filter((a) => a.hackathonId !== hackathonId);
   if (email) cache.mentorAssignments.push({ id: "tmp-" + Math.random(), hackathonId, mentorEmail: email });
-  return api.post("/api/mentor-assignments", { hackathonId, mentorEmail: email })
-    .then((row) => { refreshMentorAssignments(); return row; })
-    .catch((e) => { refreshMentorAssignments(); throw e; });
+  api.post("/api/mentor-assignments", { hackathonId, mentorEmail: email })
+    .then(() => refreshMentorAssignments())
+    .catch(() => refreshMentorAssignments());
 }
 export function mentorForHackathon(hackathonId) {
   return cache.mentorAssignments.find((a) => a.hackathonId === hackathonId)?.mentorEmail;
@@ -977,7 +927,7 @@ export function usersSummary() {
   const participantsJoined = participants.filter((u) => joined.has(lc(u.email))).length;
   const participantsSubmitted = participants.filter((u) => submitted.has(lc(u.email))).length;
 
-  const judgeEmails = new Set(cache.assignments.filter(isAcceptedJudge).map((a) => lc(a.judgeEmail)).filter(Boolean));
+  const judgeEmails = new Set(cache.assignments.map((a) => lc(a.judgeEmail)).filter(Boolean));
   const mentorEmails = new Set(cache.mentorAssignments.map((a) => lc(a.mentorEmail)).filter(Boolean));
   const activeOf = (role) => users.filter((u) => u.role === role && u.status === "Active");
   const judgesUnassigned = activeOf("judge").filter((u) => !judgeEmails.has(lc(u.email)));
@@ -1247,20 +1197,16 @@ export function searchTeams(query = "", { hackathonId = "", status = "all" } = {
 // ═════════════════════════════════════════════════════════════════════════════
 const userByEmail = (email) => cache.users.find((u) => (u.email || "").toLowerCase() === (email || "").toLowerCase());
 export const specializationsOf = (email) => userByEmail(email)?.specializations || [];
-// A user's categories as the server has them now (the login session may be older).
-export const userCategoriesOf = (email) => userByEmail(email)?.categories || [];
 
-// Active judges allowed on this hackathon (assigned to one of its categories): more shared
-// categories first, then specialization matches, then the lightest workload.
+// Active judges for a hackathon, best specialization match first, then lightest workload.
 export function rankedJudgesFor(hackathonId) {
   const h = getHackathon(hackathonId);
   const activeIds = new Set(cache.hackathons.filter((x) => !isArchived(x)).map((x) => x.id));
-  const load = (email) => cache.assignments.filter((a) => activeIds.has(a.hackathonId) && a.status !== "declined" && (a.judgeEmail || "").toLowerCase() === email.toLowerCase()).length;
+  const load = (email) => cache.assignments.filter((a) => activeIds.has(a.hackathonId) && (a.judgeEmail || "").toLowerCase() === email.toLowerCase()).length;
   return cache.users
     .filter((u) => u.role === "judge" && (u.status || "Active") === "Active")
-    .map((u) => ({ user: u, categories: sharedCategoriesWith(u, h), matches: specializationMatches(u.specializations, h), load: load(u.email) }))
-    .filter((r) => r.categories.length)
-    .sort((a, b) => b.categories.length - a.categories.length || b.matches.length - a.matches.length || a.load - b.load || (a.user.fullName || "").localeCompare(b.user.fullName || ""));
+    .map((u) => ({ user: u, matches: specializationMatches(u.specializations, h), load: load(u.email) }))
+    .sort((a, b) => b.matches.length - a.matches.length || a.load - b.load || (a.user.fullName || "").localeCompare(b.user.fullName || ""));
 }
 export async function autoAssignJudges(hackathonId, count = 3) {
   const out = await api.post(`/api/hackathons/${hackathonId}/auto-assign-judges`, { count });
@@ -1279,24 +1225,16 @@ export function judgeAssignmentOverview() {
         const done = subs.filter((s) => cache.evaluations.some((e) => e.submissionId === s.id && (e.judgeEmail || "").toLowerCase() === email.toLowerCase())).length;
         return {
           email, name: u?.fullName || u?.name || email, status: u?.status || "Deleted",
-          categories: u?.categories || [], specializations: u?.specializations || [],
-          matches: sharedCategoriesWith(u, h), done, total: subs.length,
+          specializations: u?.specializations || [], matches: specializationMatches(u?.specializations, h),
+          done, total: subs.length,
         };
       });
-      const requests = judgeRequestsForHackathon(h.id);
-      const describe = (a) => {
-        const u = userByEmail(a.judgeEmail);
-        return { id: a.id, email: a.judgeEmail, name: u?.fullName || u?.name || a.judgeEmail, reason: a.declineReason || "", at: a.respondedAt || a.requestedAt };
-      };
       const totalNeeded = subs.length * judges.length;
       const totalDone = judges.reduce((s, j) => s + j.done, 0);
       return {
         hackathon: h, phase: statusOf(h), judges, submissions: subs.length,
-        pending: requests.filter((a) => a.status === "pending").map(describe),
-        declined: requests.filter((a) => a.status === "declined").map(describe),
         progress: totalNeeded ? totalDone / totalNeeded : null,
         unjudged: subs.filter((s) => !cache.evaluations.some((e) => e.submissionId === s.id)).length,
-        // judges outside the hackathon's categories (assigned before category rules, or since moved)
         mismatched: judges.filter((j) => !j.matches.length).length,
       };
     })
@@ -1345,35 +1283,6 @@ export const downloadMentorFile = (att) => api.download(`/api/mentor-files/${att
 export const deleteMentorMessage = (id) => api.del(`/api/mentor-messages/${id}`);
 export const searchMentors = (q = "") => api.get(`/api/mentors?q=${encodeURIComponent(q)}`);
 export const mentorHistory = (email) => api.get(`/api/mentors/${encodeURIComponent(email)}/history`);
-export const searchJudges = (q = "") => api.get(`/api/judges?q=${encodeURIComponent(q)}`);
-export const judgeHistory = (email) => api.get(`/api/judges/${encodeURIComponent(email)}/history`);
-
-// One row per hackathon: its mentor, whether the mentor's categories fit, and how the
-// participants' Q&A is going. Mirrors judgeAssignmentOverview() for the Mentor Assignments page.
-const isRealQuestion = (q) => q.type !== "mentor_message" && (q.question || "").trim();
-export function mentorAssignmentOverview() {
-  return manageableHackathons()
-    .filter((h) => h.archivedReason !== "deleted")
-    .map((h) => {
-      const email = mentorForHackathon(h.id);
-      const u = email ? userByEmail(email) : null;
-      const mentor = email ? {
-        email, name: u?.fullName || u?.name || email, status: u?.status || "Deleted",
-        categories: u?.categories || [], matches: sharedCategoriesWith(u, h),
-      } : null;
-      const questions = cache.questions.filter((q) => q.hackathonId === h.id && isRealQuestion(q));
-      const unanswered = questions.filter((q) => !(q.answer || "").trim()).length;
-      const byMentor = email ? cache.questions.filter((q) => q.hackathonId === h.id && (q.answererEmail || "").toLowerCase() === email.toLowerCase()).length : 0;
-      return {
-        hackathon: h, phase: statusOf(h), mentor,
-        questions: questions.length, unanswered, answeredByMentor: byMentor,
-        mismatched: !!mentor && !mentor.matches.length,
-        inactive: !!mentor && mentor.status !== "Active",
-        eligible: eligibleMentorsFor(h.id),
-      };
-    })
-    .sort((a, b) => ["Ongoing", "Upcoming", "Ended"].indexOf(a.phase) - ["Ongoing", "Upcoming", "Ended"].indexOf(b.phase) || (a.hackathon.startDate || "").localeCompare(b.hackathon.startDate || ""));
-}
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  Member 3 — Closing hackathons & certificates
@@ -1389,3 +1298,31 @@ export const hackathonCertificates = (hackathonId) => api.get(`/api/certificates
 export const downloadCertificate = (c) => api.download(`/api/certificates/${c.id}/pdf`, "certificate.pdf");
 export const resendCertificate = (id) => api.post(`/api/certificates/${id}/resend`);
 export const verifyCertificate = (code) => api.get(`/api/certificates/verify/${encodeURIComponent(code.trim())}`);
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Private file sharing — participants ⇄ their assigned mentor
+// ═════════════════════════════════════════════════════════════════════════════
+export const fileShareContacts = (hackathonId) => api.get(`/api/file-shares/contacts?hackathonId=${encodeURIComponent(hackathonId)}`);
+export const fetchFileShares = (hackathonId) => api.get(`/api/file-shares?hackathonId=${encodeURIComponent(hackathonId)}`);
+// Sends each file as its own share. `to` = { emails: [...] } or { teamId } (mentor only).
+// onProgress(done, total). Returns { sent: [...], failed: ["name: reason", ...] }.
+export async function sendSharedFiles(hackathonId, files, { note = "", to = {} } = {}, onProgress = () => {}) {
+  const sent = [], failed = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const problem = validateMentorFileMeta(f.name, f.size);
+    if (problem) { failed.push(problem); onProgress(i + 1, files.length); continue; }
+    try {
+      sent.push(await api.post("/api/file-shares", {
+        hackathonId, note, name: f.name, data: await readAsDataUrl(f),
+        ...(to.teamId ? { teamId: to.teamId } : to.emails ? { to: to.emails } : {}),
+      }));
+    } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+    onProgress(i + 1, files.length);
+  }
+  return { sent, failed };
+}
+export const downloadSharedFile = (share) => api.download(`/api/file-shares/${share.id}/download`, share.name);
+export const deleteSharedFile = (id) => api.del(`/api/file-shares/${id}`);
+// Admin: all mentor ⇄ participant shares across every hackathon.
+export const fetchAllFileShares = () => api.get("/api/admin/file-shares");

@@ -13,7 +13,7 @@ function ChangePasswordPage() {
 
   const handleConfirm = async (e) => {
     e.preventDefault();
-    const isResetFlow = !!localStorage.getItem("smarthack_reset_code");
+    const isResetFlow = !!sessionStorage.getItem("smarthack_reset_code");
 
     if (!newPassword || !confirmPassword || (!isResetFlow && !oldPassword)) {
       return setError("⚠️ All required fields must be filled.");
@@ -23,11 +23,11 @@ function ChangePasswordPage() {
 
     try {
       if (isResetFlow) {
-        const email = localStorage.getItem("smarthack_recover_email");
-        const code = localStorage.getItem("smarthack_reset_code");
+        const email = sessionStorage.getItem("smarthack_recover_email");
+        const code = sessionStorage.getItem("smarthack_reset_code");
         await resetPassword(email, newPassword, code);
-        localStorage.removeItem("smarthack_recover_email");
-        localStorage.removeItem("smarthack_reset_code");
+        sessionStorage.removeItem("smarthack_recover_email");
+        sessionStorage.removeItem("smarthack_reset_code");
         alert("Password reset successfully! Please log in.");
         navigate("/login");
       } else {
@@ -42,7 +42,7 @@ function ChangePasswordPage() {
     }
   };
 
-  const isResetFlow = !!localStorage.getItem("smarthack_reset_code");
+  const isResetFlow = !!sessionStorage.getItem("smarthack_reset_code");
 
   const inputClass = "w-full mb-3 px-4 py-3 rounded-full bg-[#1f3a68] text-white placeholder-white/60 outline-none";
 

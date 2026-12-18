@@ -16,7 +16,7 @@ import ManageHackathons from "./ManageHackathons";
 import ManageCategories from "./ManageCategories";
 
 const FUTURE = "2099-12-31";
-const session = (u) => localStorage.setItem("smarthack_session", JSON.stringify(u));
+const session = (u) => sessionStorage.setItem("smarthack_session", JSON.stringify(u));
 const wrap = (ui, path = "/page") =>
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -161,7 +161,7 @@ describe("Create hackathon", () => {
     fireEvent.change(field("End Date"), { target: { value: "2020-01-02" } });
     submit();
     expect(await screen.findByText(/Start date can't be in the past/i)).toBeInTheDocument();
-    expect(screen.getByText(/End date can't be before the start date/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/End date can't be before the start date/i).length).toBeGreaterThan(0);
     fireEvent.change(field("Start Date"), { target: { value: "2099-03-01" } });
     fireEvent.change(field("End Date"), { target: { value: "2099-03-03" } });
     fireEvent.change(field("Submission Deadline"), { target: { value: "2099-03-09" } });
@@ -169,7 +169,7 @@ describe("Create hackathon", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
-  it("rejects a hackathon whose dates overlap another one", async () => {
+  it("rejects a hackathon whose dates overlap another one at the same location", async () => {
     cache.hackathons.push({ id: "h9", title: "Busy Hack", category: "Web", location: "Sultan Qaboos University", startDate: "2099-03-02", endDate: "2099-03-04" });
     wrap(<CreateHackathon />);
     await screen.findByRole("heading", { name: "Create Hackathon" });
@@ -182,22 +182,11 @@ describe("Create hackathon", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
-  it("rejects an overlapping hackathon in the same category at another location", async () => {
-    cache.hackathons.push({ id: "h6", title: "Same Cat Hack", category: "Web", location: "Somewhere Else Entirely", startDate: "2099-03-02", endDate: "2099-03-02" });
+  it("lets hackathons at a different location run at the same time", async () => {
+    cache.hackathons.push({ id: "h7", title: "Parallel Hack", category: "Web", location: "Somewhere Else Entirely", startDate: "2099-03-01", endDate: "2099-03-03" });
     wrap(<CreateHackathon />);
     await screen.findByRole("heading", { name: "Create Hackathon" });
-    fillValid(); // 2099-03-01 → 2099-03-03, Web, Sultan Qaboos University
-    submit();
-    expect(await screen.findByText(/Clashes with "Same Cat Hack"/i)).toBeInTheDocument();
-    expect(screen.getByText(/Earliest free dates/)).toHaveTextContent("2099-03-03 → 2099-03-05");
-    expect(api.post).not.toHaveBeenCalled();
-  });
-
-  it("lets a hackathon with a different location and category run at the same time", async () => {
-    cache.hackathons.push({ id: "h7", title: "Parallel Hack", category: "Mobile", categories: ["Mobile"], location: "Somewhere Else Entirely", startDate: "2099-03-01", endDate: "2099-03-03" });
-    wrap(<CreateHackathon />);
-    await screen.findByRole("heading", { name: "Create Hackathon" });
-    fillValid(); // same dates, but Web at Sultan Qaboos University
+    fillValid(); // same dates, but at Sultan Qaboos University
     submit();
     await screen.findByText("HACKATHON CREATED");
     expect(api.post).toHaveBeenCalled();
@@ -359,7 +348,7 @@ describe("Manage hackathons", () => {
   });
 
   it("refuses an edit that makes a hackathon run into another one at the same location", async () => {
-    cache.hackathons.find((h) => h.id === "h2").location = "Muscat"; // same as Alpha Hack (different category)
+    cache.hackathons.find((h) => h.id === "h2").location = "Muscat"; // same as Alpha Hack
     wrap(<ManageHackathons />);
     await screen.findByText("Alpha Hack");
     fireEvent.click(within(cardOf("Alpha Hack")).getByRole("button", { name: "Edit" }));
@@ -412,7 +401,7 @@ describe("Manage hackathons", () => {
   });
 
   it("redirects visitors who are not logged in to the login page", async () => {
-    localStorage.clear();
+    sessionStorage.clear();
     wrap(<ManageHackathons />);
     expect(await screen.findByText("LOGIN PAGE")).toBeInTheDocument();
   });

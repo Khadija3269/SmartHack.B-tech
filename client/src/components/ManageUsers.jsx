@@ -115,8 +115,8 @@ function ManageUsersPage() {
                 </div>
                 <div className="capitalize">
                   {u.role}
-                  {["organizer", "judge", "mentor"].includes(u.role) && (
-                    <div className={`text-xs font-normal normal-case ${(u.categories || []).length ? "text-gray-600" : "text-red-600"}`}>{(u.categories || []).join(", ") || "⚠️ no categories"}</div>
+                  {u.role === "organizer" && (
+                    <div className="text-xs text-gray-600 font-normal normal-case">{(u.categories || []).join(", ") || "no categories"}</div>
                   )}
                 </div>
                 <div className={`${statusColor(u.status)} font-bold`}>{u.status}</div>
@@ -165,13 +165,9 @@ function ManageUsersPage() {
               <Field label="Bio" value={reviewing.bio} />
               <Field label="Experience" value={reviewing.experience} />
               <Field label="Reason" value={reviewing.reason} />
-              {["organizer", "judge", "mentor"].includes(reviewing.role) && (
+              {reviewing.role === "organizer" && (
                 <div>
                   <p className="font-bold text-[#1f3a68]">Assigned categories</p>
-                  <p className="text-xs text-gray-500">
-                    {reviewing.role === "organizer" ? "They can manage hackathons in these categories."
-                      : `They can only be assigned (as ${reviewing.role}) to hackathons in these categories${reviewing.role === "judge" ? " — and only judges here receive judging requests for them" : ""}. At least one is required.`}
-                  </p>
                   <div className="flex flex-wrap gap-2 mt-1">
                     {getCategories().map((c) => (
                       <button key={c} type="button"

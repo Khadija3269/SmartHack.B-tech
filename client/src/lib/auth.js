@@ -1,14 +1,14 @@
 import { api } from "./api";
 import { cache, refreshUsers } from "./store";
 import { notifyUserRegistered } from "./notifications";
+import { getSession, setSession, updateSession, clearSession } from "./session";
 
-const SESSION_KEY = "smarthack_session";
 const isBrowser = () => typeof window !== "undefined";
 
+// The user signed in *in this tab* (each tab/device has its own session — see lib/session.js).
 export function currentUser() {
   if (!isBrowser()) return null;
-  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); }
-  catch { return null; }
+  return getSession();
 }
 
 export function getUsers() {
@@ -40,13 +40,13 @@ export async function login(email, password) {
   // shape match with old code (fullName), plus the JWT so protected
   // requests (create/edit hackathon, publish announcement, etc.) work.
   const stored = { ...user, fullName: user.fullName || user.name, token };
-  localStorage.setItem(SESSION_KEY, JSON.stringify(stored));
+  setSession(stored);
   return stored;
 }
 
 export function logout() {
   if (!isBrowser()) return;
-  localStorage.removeItem(SESSION_KEY);
+  clearSession();
 }
 
 export function dashboardPathFor(role) {
@@ -73,7 +73,7 @@ export async function updateProfile(currentEmail, patch) {
   const me = currentUser();
   if (me && me.email === currentEmail) {
     const next = { ...me, ...updated, fullName: updated.fullName || updated.name };
-    localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    updateSession(next);
     return next;
   }
   return updated;

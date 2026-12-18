@@ -90,7 +90,7 @@ function CertificatesPage() {
             {mine === null && <p className="text-gray-500 text-center py-10">Loading…</p>}
             {mine && mine.length === 0 && (
               <p className="text-gray-600 text-center py-10">
-                No certificates yet. Certificates are issued automatically when an admin closes a hackathon you took part in
+                No certificates yet. Certificates are generated and emailed automatically once a hackathon you took part in is completed (or an admin closes it)
                 {me?.role === "participant" ? " (your team needs to have submitted a project)" : me?.role === "judge" ? " (after you've evaluated at least one project)" : ""}.
               </p>
             )}
@@ -114,7 +114,7 @@ function CertificatesPage() {
         <form onSubmit={(e) => { e.preventDefault(); if (code.trim()) navigate(`/verify-certificate/${encodeURIComponent(code.trim())}`); }}
           className="mt-10 rounded-xl border p-4 flex flex-wrap items-end gap-2">
           <label className="flex-1 text-sm font-semibold text-[#1f3a68]">Verify a certificate ID
-            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="HH-XXXX-XXXX" className="mt-1 w-full border rounded px-3 py-2 font-normal" />
+            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="HH-PAR-2026-XXXX-XXXX" className="mt-1 w-full border rounded px-3 py-2 font-normal" />
           </label>
           <button className="px-4 py-2 rounded bg-[#5B8FCF] text-white text-sm font-semibold">Verify</button>
         </form>

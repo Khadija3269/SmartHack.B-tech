@@ -13,7 +13,6 @@ export function AdCard({ ad }) {
       </div>
     );
   }
-  
 
   const target = ad.linkedHackathonId ? getHackathon(ad.linkedHackathonId) : null;
   const label = ad.linkLabel || (target ? "View hackathon" : "Learn more");

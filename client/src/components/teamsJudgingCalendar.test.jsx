@@ -19,7 +19,7 @@ import { TeamPanel } from "./TeamPanel";
 import { TeamsOverview } from "./TeamsOverview";
 import { AcceptedFiles } from "./AcceptedFiles";
 
-const session = (u) => localStorage.setItem("smarthack_session", JSON.stringify(u));
+const session = (u) => sessionStorage.setItem("smarthack_session", JSON.stringify(u));
 const wrap = (ui) => render(<MemoryRouter><Routes><Route path="/" element={ui} /></Routes></MemoryRouter>);
 
 const ann = { email: "ann@t.com", fullName: "Ann", role: "participant", status: "Active" };
@@ -217,6 +217,8 @@ describe("TeamPanel", () => {
   it("locks the team once judging has started", async () => {
     cache.teams = [{ id: "t1", hackathonId: "h1", name: "Rockets", leaderEmail: "ann@t.com", members: ["ann@t.com"], isOpen: true }];
     cache.submissions[0].teamId = "t1"; // s1 already has two evaluations
+    // Judging only counts once the hackathon is running, so make Alpha a running event.
+    cache.hackathons[0] = { ...cache.hackathons[0], startDate: "2020-01-01", endDate: "2099-03-03" };
     panel();
     expect(await screen.findByText(/Judging has started/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Leave team" })).not.toBeInTheDocument();

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SidebarProfile } from "@/components/SidebarProfile";
 import { currentUser } from "@/lib/auth";
-import { hackathonsForMentor, refreshMentorAssignments, refreshHackathons, refreshUsers, specializationsOf, userCategoriesOf } from "@/lib/store";
+import { hackathonsForMentor, refreshMentorAssignments, refreshHackathons, refreshUsers, specializationsOf } from "@/lib/store";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
   getNotifications,
@@ -98,8 +98,8 @@ function MentorDashboard() {
               <div className="space-y-4">
                 <div className="rounded-lg bg-[#eef4fb] border border-[#5B8FCF]/30 px-4 py-2 text-sm flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <span className="font-semibold">Your categories:</span>{" "}
-                    {userCategoriesOf(user?.email).length ? userCategoriesOf(user?.email).join(", ") : <em className="text-gray-500">none yet — ask an admin to assign you a category</em>}
+                    <span className="font-semibold">Your specializations:</span>{" "}
+                    {specializationsOf(user?.email).length ? specializationsOf(user?.email).join(", ") : <em className="text-gray-500">none yet — add some so organizers can match you to hackathons</em>}
                   </span>
                   <span className="flex gap-3">
                     <Link to="/settings" className="text-[#1f3a68] font-semibold underline">Edit</Link>
@@ -139,6 +139,12 @@ function MentorDashboard() {
                         className="bg-[#5B8FCF] text-white text-xs font-semibold rounded px-4 py-2"
                       >
                         📎 Messages, files &amp; videos
+                      </Link>
+                      <Link
+                        to={`/shared-files/${h.id}`}
+                        className="bg-white border border-[#1f3a68] text-[#1f3a68] text-xs font-semibold rounded px-4 py-2"
+                      >
+                        📂 Files with participants
                       </Link>
                     </div>
                   </div>

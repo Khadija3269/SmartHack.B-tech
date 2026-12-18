@@ -30,6 +30,9 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Listen on the local network too, so other laptops/phones can open http://<this-PC-IP>:5173
+    // and use the system at the same time (API calls go through the proxy below).
+    host: true,
     proxy: {
       // Backend Express API
       "/api": {

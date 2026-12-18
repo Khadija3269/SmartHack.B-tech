@@ -354,7 +354,7 @@ export const AR = {
   "Participant feedback sentiment (": "انطباع ملاحظات المشاركين (", "😊 Positive:": "😊 إيجابي:",
   "😐 Neutral:": "😐 محايد:", "😟 Negative:": "😟 سلبي:", "Per-Hackathon Breakdown": "التفصيل حسب الهاكاثون",
   "No hackathons match these filters.": "لا توجد هاكاثونات تطابق عوامل التصفية هذه.",
-  "Untitled hackathon": "هاكاثون بلا عنوان", Teams: "الفرق", Participants: "المشاركون",
+  "Untitled hackathon": "هاكاثون بلا عنوان", Teams: "الفرق",
   "Avg. score": "متوسط الدرجات", "Top score": "أعلى درجة", "Lowest score": "أدنى درجة",
   "Judging progress": "تقدّم التحكيم", evaluated: "تم تقييمها", assigned: "معيّنة",
   "• mentor assigned": "• تم تعيين مرشد", "• no mentor assigned": "• لا يوجد مرشد معيّن", "/5 avg ·": "/5 المتوسط ·",

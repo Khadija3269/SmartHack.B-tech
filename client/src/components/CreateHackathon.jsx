@@ -289,13 +289,13 @@ function CreateHackathonPage() {
                 {errors.map((m, i) => <li key={i}>{m}</li>)}
               </ul>
               {errors.some((m) => /^Clashes with/.test(m)) && (() => {
-                const slot = freeSlotFor(startDate, endDate, location, null, allCategories);
+                const slot = freeSlotFor(startDate, endDate, location);
                 return (
                   <div className="mt-2 pt-2 border-t border-red-200 text-red-800">
-                    {slot && <p>Earliest free dates for this location and these categories: <strong>{slot.startDate} → {slot.endDate}</strong>.</p>}
+                    {slot && <p>Earliest free dates at this location for an event this long: <strong>{slot.startDate} → {slot.endDate}</strong>.</p>}
                     <p>
-                      Or change the location or category — hackathons with a different location <em>and</em> different categories can run at the
-                      same time. Old event in the way? Delete (archive) it in{" "}
+                      Or pick a different location — events at other locations can run at the same time. Old event in the way? Delete
+                      (archive) it in{" "}
                       <Link to="/manage-hackathons" className="underline font-semibold">Manage Hackathons</Link>.
                     </p>
                   </div>

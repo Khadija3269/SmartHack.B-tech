@@ -4,7 +4,7 @@ import { getAvatar, moveAvatar, removeAvatar, setAvatar } from "./avatar";
 import { SidebarProfile } from "@/components/SidebarProfile";
 
 const IMG = "data:image/png;base64,iVBORw0KGgo=";
-const login = (u) => localStorage.setItem("smarthack_session", JSON.stringify(u));
+const login = (u) => sessionStorage.setItem("smarthack_session", JSON.stringify(u));
 
 beforeEach(() => localStorage.clear());
 

@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import HackathonCreated from "./HackathonCreated";
 
-const login = (role) => localStorage.setItem("smarthack_session", JSON.stringify({ email: "u@t.com", role }));
+const login = (role) => sessionStorage.setItem("smarthack_session", JSON.stringify({ email: "u@t.com", role }));
 const renderPage = () => render(<MemoryRouter><HackathonCreated /></MemoryRouter>);
 
 beforeEach(() => localStorage.clear());

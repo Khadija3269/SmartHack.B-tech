@@ -16,6 +16,11 @@ const CertificateSchema = new mongoose.Schema({
   place: { type: Number, default: null },   // 1–3 for winning participants
   teamName: { type: String, default: "" },
   projectTitle: { type: String, default: "" },
+  // Digital seal: HMAC-SHA256 of the certificate's key fields, signed with the server secret.
+  // Verification recomputes it, so an edited or forged record shows as invalid.
+  signature: { type: String, default: "" },
+  issuedBy: { type: String, default: "" },   // "system" (automatic) or the closing admin's email
+  revoked: { type: Boolean, default: false },
   emailedAt: { type: Date, default: null },
   emailError: { type: String, default: "" },
 }, { timestamps: true });

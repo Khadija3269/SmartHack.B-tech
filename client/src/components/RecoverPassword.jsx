@@ -31,7 +31,7 @@ function RecoverPasswordPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to send code.");
-      localStorage.setItem("smarthack_recover_email", trimmedEmail);
+      sessionStorage.setItem("smarthack_recover_email", trimmedEmail);
       alert("OTP sent successfully! Please check your inbox and Spam folder.");
       navigate("/verify-code");
     } catch (err) {

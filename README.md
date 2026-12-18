@@ -58,6 +58,36 @@ teams, and everyone gets a live leaderboard, reports, and AI assistance along th
 
 ---
 
+---
+
+## New in the December 2026 update
+
+**1. Multi-device and multi-session access.** Every browser tab keeps its own login (`client/src/lib/session.js`),
+so one tab can be an Admin and another a Mentor on the same laptop, and logging out in one tab leaves the others
+signed in. The server is stateless (JWT), so any number of laptops can use it at once. `npm run dev` in `client/`
+also listens on your network: other laptops open the "Network" address Vite prints (e.g. `http://192.168.1.20:5173`).
+Testing two roles on one laptop: open a second tab → Log out → log in as the other user.
+
+**2. Participant ⇄ mentor file sharing** (`/shared-files/:hackathonId`, "📂" buttons on the dashboards and the
+hackathon page). Participants send files to their hackathon's assigned mentor; the mentor sends files to one
+participant or a whole team. Only PDF, Word, PowerPoint, Excel, CSV, ZIP, images and videos (max 10 MB, real
+contents checked). Only sender, recipients and admins/organizers can download.
+
+**3. Automatic certificates.** When a hackathon has ended, reached its closing date and every project is judged
+(or `AUTO_CLOSE_GRACE_DAYS` have passed), the server closes it and emails a PDF certificate to every eligible
+participant, judge, mentor, organizer and admin. IDs show the role: `HH-PAR-…`, `HH-WIN-…` (top 3), `HH-JDG-…`,
+`HH-MEN-…`, `HH-ORG-…`, `HH-ADM-…`. Public verification page: `/verify-certificate` (name, role, hackathon,
+validity). Admins can still close early, resend emails and revoke certificates.
+
+**4. Default digital signature.** Every certificate carries the same signature, the signatory's name and position
+(`CERT_SIGNER_NAME`, `CERT_SIGNER_TITLE` in `server/.env`), a "Digitally signed" seal, and an HMAC digital seal that
+verification re-checks (an edited record shows as invalid).
+
+New tests: `client/src/lib/auth.test.js` (tab sessions) and `server/test/features.test.js`
+(`TEST_MONGO_URI=mongodb://127.0.0.1:27017/hackhub_test npm test` in `server/`).
+
+---
+
 ## Project structure
 
 ```
@@ -165,7 +195,7 @@ obtained from `/api/login`); 🔒👑 additionally requires the `organizer` or `
 
 ## Validation, teams, judging rules & calendar (Nov 2026 update)
 
-**Hackathon dates & times** – creating/editing a hackathon is validated on the server (and instantly in the form): real dates, start not in the past, end ≥ start, duration fits the date range, submission deadline inside the event, timeline milestones complete / inside the event / no duplicates or same-time clashes, parsable team size, and **no clash with another hackathon**: overlapping dates are refused when the two share the location or a category; hackathons with a different location *and* different categories can run in parallel (back-to-back is always fine). Participants also can't join two hackathons that overlap.
+**Hackathon dates & times** – creating/editing a hackathon is validated on the server (and instantly in the form): real dates, start not in the past, end ≥ start, duration fits the date range, submission deadline inside the event, timeline milestones complete / inside the event / no duplicates or same-time clashes, parsable team size, and **no clash with another hackathon at the same location on overlapping days** (hackathons at different locations can run in parallel; the same location is fine on different dates). Participants also can't join two hackathons that overlap.
 
 **Teams** – participants create a team, invite people **by email** (accepting registers the invitee for the hackathon) or let others join an open team. Team size is limited by the hackathon's *Team Size* (e.g. "2–5 members", enforced atomically on the server). Submitting requires a team whose size is within the limits (solo is allowed when the minimum is 1). Teams lock once judging starts.
 
@@ -204,12 +234,10 @@ same as Member 3's items 1, 2, 4 and 5, so they're implemented once.)
 ### Member 2 — Judges & Mentors
 | # | Requirement | Where |
 |---|---|---|
-| 1 | Assign judges by specialization | Judges belong to categories and only receive requests for hackathons in them (see “Judge & mentor categories” below); optional expertise ranks them (★). **⚡ Send requests automatically** (`POST /api/hackathons/:id/auto-assign-judges`) |
+| 1 | Assign judges by specialization | `Users.specializations` (required for judges at sign-up, editable in Settings). Manage Hackathons ranks judges by match (★) and workload, warns on a mismatch, and has **⚡ Auto-assign by specialization** (`POST /api/hackathons/:id/auto-assign-judges`) |
 | 2 | Monitor judge assignments | **Judge Assignments** page (`/judge-assignments`) — judges per hackathon, specialization fit, evaluation progress, idle judges |
 | 3 | Mentor messages, files & videos; participants download | **Mentor messages & files** page (`/mentor-resources/:id`). `MentorMessage` + `MentorFile` models; up to 5 files × 10 MB (documents, images, ZIP, MP4/MOV/WebM), contents checked by file signature |
 | 4 | Search mentors and view history | **Mentor History** page (`/mentor-history`, admins) — search by name/email/organization/specialization; hackathons, answers, messages, files & downloads, recent activity |
-| 5 | Search judges and view history | **Judge History** page (`/judge-history`, admins) — search by name/email/organization/category/specialization; hackathons judged, request status (accepted/pending/declined + reason), projects evaluated, average score given, certificates, recent activity. API: `GET /api/judges`, `GET /api/judges/:email/history` |
-| 6 | Monitor and assign mentors | **Mentor Assignments** page (`/mentor-assignments`, admins & organizers) — each hackathon's mentor, category fit, unanswered participant questions, assign / change / remove the mentor (only active mentors in the hackathon's categories are offered), idle mentors |
 
 ### Member 3 — Notifications, Emails & Certificates
 | # | Requirement | Where |
@@ -230,34 +258,11 @@ and reused.
 
 ---
 
-## Judge & mentor categories and judging requests (Dec 2026)
-
-- **Categories for judges and mentors.** Like organizers, judges and mentors belong to one or more
-  categories (chosen at sign-up, required; admins can change them in Manage Users or on the
-  Judges & Mentors page). They can only be assigned to hackathons that include one of their
-  categories — enforced by the API (`POST /api/assignments`, `POST /api/mentor-assignments`) and the
-  pickers in Manage Hackathons only list eligible people. "Specializations" is now optional
-  "expertise" detail.
-- **Judges & Mentors by Category** (`/judges-mentors`, `CategoryStaff.jsx`): pick a category from the
-  dropdown to see its judges and mentors, what they're currently on, pending/declined requests, and
-  any accounts with no category. Admins can edit categories there.
-- **Judging requests.** Assigning a judge now sends a request (bell + email). The judge answers on the
-  Judge Dashboard (`JudgeRequests.jsx`, `POST /api/assignments/:id/respond`): **Accept**, or **Decline**
-  with a required reason (10–500 characters). The organizer who asked is notified either way, with
-  the reason. Only accepted judges can score projects, appear as judges, or get judge certificates.
-  Declined requests stay visible (with the reason) in Manage Hackathons and Judge Assignments and can
-  be sent again; pending ones can be cancelled. Decline reasons are only shown to organizers, admins
-  and the judge. "Send requests automatically" picks active judges from the hackathon's categories.
-- Existing judges/mentors without a category need one before they can be assigned; existing
-  assignments from before requests existed count as accepted.
-
----
-
 ## Review comments → where each is handled
 
 | Review comment | How the project handles it | Where |
 |---|---|---|
-| **Duplicate events with the same date and resource; clash management** | Two active hackathons clash when their dates overlap and they share the location or a category; with a different location and different categories they can run in parallel (ended/deleted ones don't count). The same title + start date is rejected as a duplicate. Applies on create, on editing dates, and when restoring an archived hackathon. | `server/validation.js` → `validateHackathon`, `PUT/POST /api/hackathons` |
+| **Duplicate events with the same date and resource; clash management** | Two active hackathons can't use the same location (the shared resource) on overlapping days; different locations can run in parallel, and the same location is fine on different dates. The same title + start date is rejected as a duplicate. Applies on create, on editing dates, and when restoring an archived hackathon. | `server/validation.js` → `validateHackathon`, `PUT/POST /api/hackathons` |
 | **All validations** | Name, location, description required (with length limits); real dates, start not in the past, end ≥ start; duration readable and fits the dates; submission deadline inside the event; milestones named, dated, inside the event, no duplicates/same-time; team size readable. Participants can't join overlapping hackathons or more than 2. Teams, invites, submissions, evaluations (score ranges), files and signup email are validated server-side; forms show the same messages instantly. | `validation.js` (shared), `server/index.js` |
 | **Event and teams management** | Organizers/admins create, edit, archive/restore hackathons and see every team (members, size validity, project status) under each hackathon in *Manage Hackathons*. | `ManageHackathons.jsx`, `TeamsOverview.jsx` |
 | **Calendar** | Month calendar of all hackathons with deadlines and milestones. | `/calendar` |

@@ -33,12 +33,11 @@ import ScoringConfig from "./components/ScoringConfig.jsx";
 import TeamSearch from "./components/TeamSearch.jsx";
 import JudgeAssignments from "./components/JudgeAssignments.jsx";
 import MentorHistory from "./components/MentorHistory.jsx";
-import JudgeHistory from "./components/JudgeHistory.jsx";
-import MentorAssignments from "./components/MentorAssignments.jsx";
 import MentorResources from "./components/MentorResources.jsx";
 import Certificates from "./components/Certificates.jsx";
 import VerifyCertificate from "./components/VerifyCertificate.jsx";
-import CategoryStaff from "./components/CategoryStaff.jsx";
+import SharedFiles from "./components/SharedFiles.jsx";
+import AdminSharedFiles from "./components/AdminSharedFiles.jsx";
 
 import Calendar from "./components/Calendar.jsx";
 import { FaqChatbot } from "./components/FaqChatbot.jsx";
@@ -82,12 +81,12 @@ export default function App() {
         <Route path="/team-search" element={<TeamSearch />} />
         <Route path="/judge-assignments" element={<JudgeAssignments />} />
         <Route path="/mentor-history" element={<MentorHistory />} />
-        <Route path="/judge-history" element={<JudgeHistory />} />
-        <Route path="/mentor-assignments" element={<MentorAssignments />} />
         <Route path="/mentor-resources/:id" element={<MentorResources />} />
         <Route path="/certificates" element={<Certificates />} />
+        <Route path="/verify-certificate" element={<VerifyCertificate />} />
         <Route path="/verify-certificate/:code" element={<VerifyCertificate />} />
-        <Route path="/judges-mentors" element={<CategoryStaff />} />
+        <Route path="/shared-files/:id" element={<SharedFiles />} />
+        <Route path="/admin-shared-files" element={<AdminSharedFiles />} />
       </Routes>
       <FaqChatbot />
     </BrowserRouter>

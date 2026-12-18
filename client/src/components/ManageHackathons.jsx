@@ -38,9 +38,6 @@ import {
   rankedJudgesFor,
   autoAssignJudges,
   specializationsOf,
-  judgeRequestsForHackathon,
-  eligibleMentorsFor,
-  sharedCategoriesWith,
 } from "@/lib/store";
 import { currentUser, getUsers } from "@/lib/auth";
 import { MAX_CATEGORIES, specializationMatches } from "@/lib/validation";
@@ -317,11 +314,16 @@ function ManageHackathonsPage() {
                     />
                   </div>
                   <p className="text-xs mt-2">
-                    <span className="font-semibold">Judges (accepted):</span>{" "}
+                    <span className="font-semibold">Assigned judges:</span>{" "}
                     {assignedJudges.length ? (
-                      <span className="text-green-700 font-semibold">{assignedJudges.map((j) => j.fullName).join(", ")}</span>
+                      <span className="text-green-700 font-semibold">
+                        {assignedJudges.map((j) => {
+                          const m = specializationMatches(specializationsOf(j.email), h);
+                          return `${j.fullName} (${m.length ? "✓ " + m.join(", ") : "no matching specialization"})`;
+                        }).join("; ")}
+                      </span>
                     ) : (
-                      <span className="italic text-gray-600">none yet</span>
+                      <span className="italic text-gray-600">none</span>
                     )}
                   </p>
                   <TeamsOverview hackathon={h} />
@@ -476,124 +478,95 @@ function ManageHackathonsPage() {
                   )}
                   </>)}
                   <div className="flex flex-col gap-1 mt-1 w-full">
-                    <label className="text-xs font-semibold">Request judges <span className="font-normal">(judges in {categoriesOf(h).join(", ") || "its categories"} only)</span>:</label>
-                    {(() => {
-                      const requests = judgeRequestsForHackathon(h.id);
-                      const statusOf_ = (email) => requests.find((a) => (a.judgeEmail || "").toLowerCase() === email.toLowerCase())?.status;
-                      const options = rankedJudgesFor(h.id).filter((r) => { const st = statusOf_(r.user.email); return !st || st === "declined"; });
-                      const nameOf = (email) => judges.find((j) => j.email.toLowerCase() === (email || "").toLowerCase())?.fullName || email;
-                      const ask = (email) => {
-                        addJudge(h.id, email)
-                          .then(() => { refresh(); forceTick((t) => t + 1); showFlash(`Judging request sent to ${nameOf(email)} for "${h.title}". They'll be notified to accept or decline.`); })
-                          .catch((e) => { refresh(); forceTick((t) => t + 1); showFlash(e.message || "Could not send the request."); });
+                    <label className="text-xs font-semibold">Assign judges (best specialization match first):</label>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const email = e.target.value;
+                        if (!email) return;
+                        const pick = rankedJudgesFor(h.id).find((r) => r.user.email.toLowerCase() === email);
+                        if (pick && !pick.matches.length && !confirm(`${pick.user.fullName}'s specializations (${(pick.user.specializations || []).join(", ") || "none listed"}) don't match "${h.title}" (${categoriesOf(h).join(", ")}). Assign anyway?`)) return;
+                        addJudge(h.id, email);
                         refresh();
-                      };
-                      const remove = (a, verb) => {
-                        removeJudge(h.id, a.judgeEmail)
-                          .then(() => { refresh(); forceTick((t) => t + 1); showFlash(`${verb} ${nameOf(a.judgeEmail)} for "${h.title}".`); })
-                          .catch((e) => { refresh(); showFlash(e.message || "Could not update the judge."); });
-                        refresh();
-                      };
-                      return (
-                        <>
-                          <select
-                            value=""
-                            onChange={(e) => e.target.value && ask(e.target.value)}
-                            disabled={!options.length || archived}
-                            className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
-                            aria-label={`Request a judge for ${h.title}`}
-                          >
-                            <option value="">{options.length ? "— send a request to a judge —" : "— no available judges in this category —"}</option>
-                            {options.map((r) => (
-                              <option key={r.user.email} value={r.user.email.toLowerCase()}>
-                                {r.user.fullName} — {r.categories.join(", ")}{r.matches.length ? ` · ★ ${r.matches.join(", ")}` : ""} · {r.load} active{statusOf_(r.user.email) === "declined" ? " · declined before (ask again)" : ""}
-                              </option>
-                            ))}
-                          </select>
-                          {!options.length && !archived && (
-                            <p className="text-[11px] text-gray-600">
-                              No other active judges are assigned to {categoriesOf(h).join(", ")}. {isAdminUser ? <>Assign judges to it in <Link to="/manage-users" className="underline">Manage Users</Link>.</> : "Ask an admin to assign judges to this category."}
-                            </p>
-                          )}
-                          {!archived && options.length > 0 && (
-                            <button onClick={() => handleAutoAssign(h)} className="text-xs font-semibold text-[#1f3a68] underline text-left"
-                              title="Sends requests to up to 3 active judges in this hackathon's categories, preferring those with fewer assignments">
-                              ⚡ Send requests automatically
-                            </button>
-                          )}
-                          {requests.length > 0 && (
-                            <ul className="mt-1 space-y-1">
-                              {requests.map((a) => {
-                                const scored = judgeEvaluationCount(a.judgeEmail, h.id);
-                                const st = a.status || "accepted";
-                                return (
-                                  <li key={a.id} className="bg-white rounded px-2 py-1 text-xs">
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span>
-                                        {nameOf(a.judgeEmail)}{" "}
-                                        {st === "accepted" && <span className="text-green-700 font-semibold">✅ accepted</span>}
-                                        {st === "pending" && <span className="text-amber-700 font-semibold">⏳ awaiting answer</span>}
-                                        {st === "declined" && <span className="text-red-700 font-semibold">❌ declined</span>}
-                                        {scored > 0 && <span className="ml-1 text-green-700">· scored {scored}</span>}
-                                      </span>
-                                      {scored > 0 ? (
-                                        <span className="text-gray-400 cursor-not-allowed" title="This judge has already evaluated projects here, so they can't be removed." aria-label="Can't remove: judge has already evaluated">🔒</span>
-                                      ) : (
-                                        <span className="flex items-center gap-2">
-                                          {st === "declined" && !archived && (
-                                            <button onClick={() => ask(a.judgeEmail)} className="text-[#1f3a68] underline">Ask again</button>
-                                          )}
-                                          <button onClick={() => remove(a, st === "pending" ? "Cancelled the request to" : "Removed")}
-                                            className="text-red-600 font-bold" title={st === "pending" ? "Cancel request" : "Remove"}
-                                            aria-label={st === "pending" ? `Cancel request to ${nameOf(a.judgeEmail)}` : `Remove ${nameOf(a.judgeEmail)}`}>×</button>
-                                        </span>
-                                      )}
-                                    </div>
-                                    {st === "declined" && a.declineReason && <p className="text-red-800 mt-0.5">Reason: “{a.declineReason}”</p>}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                        </>
-                      );
-                    })()}
+                        showFlash(`Added ${pick?.user.fullName || email} to "${h.title}".`);
+                      }}
+                      disabled={judges.length === 0 || h.closed}
+                      className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
+                    >
+                      <option value="">— add a judge —</option>
+                      {rankedJudgesFor(h.id)
+                        .filter((r) => !assignedEmails.includes(r.user.email.toLowerCase()))
+                        .map((r) => (
+                          <option key={r.user.email} value={r.user.email.toLowerCase()}>
+                            {r.matches.length ? `★ ${r.user.fullName} — ${r.matches.join(", ")}` : `${r.user.fullName} — ${(r.user.specializations || []).join(", ") || "no specialization"}`} · {r.load} active
+                          </option>
+                        ))}
+                    </select>
+                    {!archived && (
+                      <button onClick={() => handleAutoAssign(h)} className="text-xs font-semibold text-[#1f3a68] underline text-left"
+                        title="Assigns up to 3 active judges whose specializations match this hackathon's categories or theme, preferring judges with fewer assignments">
+                        ⚡ Auto-assign by specialization
+                      </button>
+                    )}
+                    {assignedJudges.length > 0 && (
+                      <ul className="mt-1 space-y-1">
+                        {assignedJudges.map((j) => {
+                          const scored = judgeEvaluationCount(j.email, h.id);
+                          return (
+                            <li key={j.email} className="flex items-center justify-between bg-white rounded px-2 py-1 text-xs">
+                              <span>
+                                {j.fullName}
+                                {scored > 0 && <span className="ml-1 text-green-700 font-semibold">· ✓ scored {scored}</span>}
+                              </span>
+                              {scored > 0 ? (
+                                <span
+                                  className="text-gray-400 ml-2 cursor-not-allowed"
+                                  title="This judge has already evaluated projects here, so they can't be removed."
+                                  aria-label="Can't remove: judge has already evaluated"
+                                >🔒</span>
+                              ) : (
+                                <button
+                                  onClick={() => {
+                                    removeJudge(h.id, j.email)
+                                      .then(() => { refresh(); showFlash(`Removed ${j.fullName} from "${h.title}".`); })
+                                      .catch((e) => { refresh(); showFlash(e.message || "Could not remove the judge."); });
+                                    refresh();
+                                  }}
+                                  className="text-red-600 font-bold ml-2"
+                                  title="Remove"
+                                >×</button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </div>
                   <div className="flex flex-col gap-1 w-full">
                     <label className="text-xs font-semibold">Assign mentor:</label>
                     <select
                       value={assignedMentorEmail.toLowerCase()}
                       onChange={(e) => {
-                        const value = e.target.value;
-                        const picked = mentors.find((m) => m.email.toLowerCase() === value);
-                        assignMentor(h.id, value)
-                          .then(() => { refresh(); forceTick((t) => t + 1); })
-                          .catch((err) => { refresh(); forceTick((t) => t + 1); showFlash(err.message || "Could not assign the mentor."); });
+                        assignMentor(h.id, e.target.value);
                         refresh();
-                        showFlash(value
-                            ? `Assigned ${picked?.fullName || value} for "${h.title}".`
+                        const picked = mentors.find((m) => m.email.toLowerCase() === e.target.value);
+                        showFlash(e.target.value
+                            ? `Assigned ${picked?.fullName || e.target.value} for "${h.title}".`
                             : `Cleared mentor for "${h.title}".`, );
                       }}
-                      disabled={archived}
+                      disabled={mentors.length === 0}
                       className="border border-gray-400 rounded px-2 py-1 text-xs bg-white w-full disabled:opacity-50"
-                      aria-label={`Assign a mentor for ${h.title}`}
                     >
                       <option value="">— none —</option>
-                      {assignedMentor && !eligibleMentorsFor(h.id).some((m) => m.email.toLowerCase() === assignedMentorEmail.toLowerCase()) && (
-                        <option value={assignedMentorEmail.toLowerCase()}>{assignedMentor.fullName} (outside this category)</option>
-                      )}
-                      {eligibleMentorsFor(h.id).map((m) => {
-                        const match = specializationMatches(specializationsOf(m.email), h);
-                        return (
+                      {mentors
+                        .map((m) => ({ m, match: specializationMatches(specializationsOf(m.email), h) }))
+                        .sort((a, b) => b.match.length - a.match.length)
+                        .map(({ m, match }) => (
                           <option key={m.email} value={m.email.toLowerCase()}>
-                            {m.fullName} — {sharedCategoriesWith(m, h).join(", ")}{match.length ? ` · ★ ${match.join(", ")}` : ""}
+                            {match.length ? `★ ${m.fullName} — ${match.join(", ")}` : `${m.fullName} (${m.email})`}
                           </option>
-                        );
-                      })}
+                        ))}
                     </select>
-                    {!eligibleMentorsFor(h.id).length && !archived && (
-                      <p className="text-[11px] text-gray-600">No active mentors are assigned to {categoriesOf(h).join(", ")} yet.</p>
-                    )}
                   </div>
                 </div>
               </div>

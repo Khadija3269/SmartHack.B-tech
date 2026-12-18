@@ -39,7 +39,7 @@ function VerifyCodePage() {
       return setError("⚠️ Please enter the full 6-digit code.");
     }
 
-    const email = localStorage.getItem("smarthack_recover_email");
+    const email = sessionStorage.getItem("smarthack_recover_email");
     if (!email) return setError("⚠️ Missing email. Go back.");
 
     const codeStr = code.join("");
@@ -52,7 +52,7 @@ function VerifyCodePage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Invalid code");
       
-      localStorage.setItem("smarthack_reset_code", codeStr);
+      sessionStorage.setItem("smarthack_reset_code", codeStr);
       navigate("/change-password");
     } catch (err) {
       setError("⚠️ " + err.message);
@@ -61,7 +61,7 @@ function VerifyCodePage() {
 
   const [resending, setResending] = useState(false);
   const handleResend = async () => {
-    const email = localStorage.getItem("smarthack_recover_email");
+    const email = sessionStorage.getItem("smarthack_recover_email");
     if (!email) return setError("⚠️ Missing email. Go back.");
     setResending(true);
     setError("");

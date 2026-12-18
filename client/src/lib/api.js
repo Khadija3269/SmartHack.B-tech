@@ -1,17 +1,12 @@
 // Tiny fetch wrapper. All requests go through the Vite dev proxy or
 // same-origin in production. Returns parsed JSON or throws on error.
 const BASE = (import.meta.env && import.meta.env.VITE_API_URL) || "";
-const SESSION_KEY = "smarthack_session";
+import { sessionToken, clearSession } from "./session";
 
-// Reads the JWT saved at login (see lib/auth.js) so protected routes
-// (e.g. creating/editing hackathons, publishing announcements) work.
+// Reads the JWT of the account signed in *in this tab* (see lib/session.js) so protected routes
+// work, and so two tabs signed in as different users each send their own token.
 function authToken() {
-  try {
-    const session = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    return session?.token || null;
-  } catch {
-    return null;
-  }
+  return sessionToken();
 }
 
 async function request(method, path, body) {
@@ -30,7 +25,7 @@ async function request(method, path, body) {
     // The saved login token was rejected (older than 7 days, or issued under a different server secret).
     // Drop the dead session and send the user to log in again instead of failing mysteriously.
     if (res.status === 401 && token) {
-      try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+      clearSession();
       const err = new Error("Your session has expired. Please log in again.");
       err.status = 401;
       err.sessionExpired = true;

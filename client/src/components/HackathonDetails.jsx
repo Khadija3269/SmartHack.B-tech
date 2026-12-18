@@ -159,6 +159,11 @@ function HackathonDetailsPage() {
               📎 Mentor messages, files &amp; videos →
             </Link>
           )}
+          {(joined || ["admin", "organizer"].includes(currentUser()?.role) || (currentUser()?.role === "mentor" && (mentorForHackathon(id) || "").toLowerCase() === (currentUser()?.email || "").toLowerCase())) && (
+            <Link to={`/shared-files/${id}`} className="text-[#1f3a68] underline text-sm font-semibold">
+              📂 {currentUser()?.role === "participant" ? "Share files with your mentor" : currentUser()?.role === "mentor" ? "Share files with participants" : "Participant ⇄ mentor shared files"} →
+            </Link>
+          )}
           {hack.closed && joined && (
             <Link to="/certificates" className="text-purple-700 underline text-sm font-semibold">🎓 Download your certificate →</Link>
           )}

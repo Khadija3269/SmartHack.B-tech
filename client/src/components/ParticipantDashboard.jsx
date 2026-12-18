@@ -162,6 +162,12 @@ function ParticipantDashboard() {
                         >
                           📎 Mentor files
                         </Link>
+                        <Link
+                          to={`/shared-files/${h.id}`}
+                          className="bg-white border border-[#1f3a68] text-[#1f3a68] text-xs font-semibold rounded px-4 py-2"
+                        >
+                          📂 Send / receive files with mentor
+                        </Link>
                         {h.closed && (
                           <Link to="/certificates" className="bg-purple-700 text-white text-xs font-semibold rounded px-4 py-2">🎓 Certificate</Link>
                         )}

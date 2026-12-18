@@ -48,7 +48,7 @@ before(async () => {
   };
   await mk("admin", "admin");
   for (const k of ["ann", "bob", "cat", "dan", "eve"]) await mk(k, "participant");
-  await mk("j1", "judge", { categories: ["Web"] }); await mk("j2", "judge", { categories: ["Web"] });
+  await mk("j1", "judge"); await mk("j2", "judge");
   await db.collection("categories").updateOne({ key: "web" }, { $setOnInsert: { name: "Web", key: "web", createdBy: "t" } }, { upsert: true });
 });
 after(async () => { if (skip) return; server?.kill(); await mongoose.disconnect(); });
@@ -73,26 +73,24 @@ test("hackathon: dates, times and clashes are validated by the server", { skip }
   const ok = await call("POST", "/api/hackathons", tok.admin, hack());
   assert.equal(ok.status, 200); H1 = ok.data.id;
   assert.equal(ok.data.minTeamSize, 2); assert.equal(ok.data.maxTeamSize, 3);
-  // Test Hack: Web, Venue A. Same location + overlapping dates -> clash (even another category)
-  const clash = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Other", category: "AI", theme: "AI", startDate: plus(12), endDate: plus(14), submissionDeadline: "" }));
+  // same location + overlapping dates -> clash
+  const clash = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Other", startDate: plus(12), endDate: plus(14), submissionDeadline: "" }));
   assert.equal(clash.status, 400); assert.match(clash.data.error, /Clashes with "Test Hack"/);
-  // same category elsewhere on overlapping dates -> clash
-  const sameCat = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Other", location: "Venue B", startDate: plus(12), endDate: plus(14), submissionDeadline: "" }));
-  assert.equal(sameCat.status, 400); assert.match(sameCat.data.error, /also in Web/);
-  // different location AND different category -> runs in parallel
-  const parallel = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Other", category: "AI", theme: "AI", location: "Venue B", startDate: plus(12), endDate: plus(14), submissionDeadline: "" }));
-  assert.equal(parallel.status, 200);
-  // back-to-back at the same location is fine
-  const nextDoor = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Next Door", startDate: plus(13), endDate: plus(14), submissionDeadline: "" }));
-  assert.equal(nextDoor.status, 200);
-  // editing so that the dates run into a clashing event is refused
+  // a different location can run at the same time
+  const elsewhere = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Other", location: "Venue B", startDate: plus(12), endDate: plus(14), submissionDeadline: "" }));
+  assert.equal(elsewhere.status, 200);
+  // the same location is fine when the dates don't overlap
+  const sameVenue = await call("POST", "/api/hackathons", tok.admin, hack({ title: "Next Door", startDate: plus(13), endDate: plus(14), submissionDeadline: "" }));
+  assert.equal(sameVenue.status, 200);
+  // editing so that the dates run into an event at the same location is refused
   const edit = await call("PUT", `/api/hackathons/${H1}`, tok.admin, { endDate: plus(9) });
   assert.equal(edit.status, 400);
   const edit2 = await call("PUT", `/api/hackathons/${H1}`, tok.admin, { endDate: plus(13), submissionDeadline: plus(11) });
   assert.match(edit2.data.error, /Clashes with "Next Door"/);
-  // moving location isn't enough: Next Door is also Web
+  // moving it to another location makes the same dates fine
   const edit3 = await call("PUT", `/api/hackathons/${H1}`, tok.admin, { endDate: plus(13), submissionDeadline: plus(11), location: "Venue C" });
-  assert.equal(edit3.status, 400); assert.match(edit3.data.error, /also in Web/);
+  assert.equal(edit3.status, 200);
+  await call("PUT", `/api/hackathons/${H1}`, tok.admin, { endDate: plus(12), location: "Venue A" });
 });
 
 test("joining: overlapping hackathons warn first, and the participant can confirm", { skip }, async () => {
@@ -188,30 +186,10 @@ test("submissions: deadline is enforced by the server", { skip }, async () => {
 });
 
 test("evaluations: assigned judges only, one per judge, scores bounded", { skip }, async () => {
-  // Judges only get requests for hackathons in their own categories.
-  await mk("jai", "judge", { categories: ["AI"] });
-  const wrongCat = await call("POST", "/api/assignments", tok.admin, { hackathonId: H1, judgeEmail: users.jai.email });
-  assert.equal(wrongCat.status, 400); assert.match(wrongCat.data.error, /only be assigned to hackathons in their own categories/);
-  // Assigning sends a request; the judge must accept before scoring.
-  const reqs = {};
-  for (const j of ["j1", "j2"]) {
-    const r = await call("POST", "/api/assignments", tok.admin, { hackathonId: H1, judgeEmail: users[j].email });
-    assert.equal(r.status, 200); assert.equal(r.data.status, "pending"); reqs[j] = r.data.id;
-  }
+  for (const j of ["j1", "j2"]) await call("POST", "/api/assignments", tok.admin, { hackathonId: H1, judgeEmail: users[j].email });
   const good = { submissionId: S1, feedback: "nice", scores: { innovation: 4, design: 3, functionality: 5 } };
-  assert.match((await call("POST", "/api/evaluations", tok.j1, good)).data.error, /Accept the judging request/);
-  // Declining needs a reason; another judge can't answer someone else's request.
-  assert.match((await call("POST", `/api/assignments/${reqs.j1}/respond`, tok.j1, { decision: "decline", reason: "no" })).data.error, /explain why/);
-  assert.equal((await call("POST", `/api/assignments/${reqs.j1}/respond`, tok.j2, { decision: "accept" })).status, 404);
-  const declined = await call("POST", `/api/assignments/${reqs.j1}/respond`, tok.j1, { decision: "decline", reason: "Travelling on those dates." });
-  assert.equal(declined.data.status, "declined");
-  assert.ok(!(await call("GET", "/api/assignments")).data.find((a) => a.id === reqs.j1).declineReason); // reason hidden from the public
-  assert.equal((await call("GET", "/api/assignments", tok.admin)).data.find((a) => a.id === reqs.j1).declineReason, "Travelling on those dates.");
-  // Asking again re-opens the request; this time both accept.
-  assert.equal((await call("POST", "/api/assignments", tok.admin, { hackathonId: H1, judgeEmail: users.j1.email })).data.status, "pending");
-  for (const j of ["j1", "j2"]) assert.equal((await call("POST", `/api/assignments/${reqs[j]}/respond`, tok[j], { decision: "accept" })).data.status, "accepted");
   assert.equal((await call("POST", "/api/evaluations", tok.ann, good)).status, 403);                  // not a judge
-  await db.collection("users").insertOne({ name: "j3", email: "j3@t.com", password: "x", role: "judge", status: "Active", categories: ["Web"] });
+  await db.collection("users").insertOne({ name: "j3", email: "j3@t.com", password: "x", role: "judge", status: "Active" });
   const j3 = jwt.sign({ id: String((await db.collection("users").findOne({ email: "j3@t.com" }))._id), role: "judge", email: "j3@t.com" }, SECRET);
   assert.match((await call("POST", "/api/evaluations", j3, good)).data.error, /not assigned/);
   // Judging can't open before the hackathon starts; once it has, scoring works.

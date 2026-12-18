@@ -27,7 +27,7 @@ const future = "2099-12-31";
 const past = "2000-01-01";
 
 function login(user) {
-  localStorage.setItem("smarthack_session", JSON.stringify(user));
+  sessionStorage.setItem("smarthack_session", JSON.stringify(user));
 }
 
 beforeEach(() => {

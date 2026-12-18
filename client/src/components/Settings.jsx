@@ -1,9 +1,10 @@
 import { useNavigate } from "react-router-dom";
+import { updateSession, clearSession } from "@/lib/session";
 import { useEffect, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { getAvatar, moveAvatar, removeAvatar, setAvatar } from "@/lib/avatar";
 import { currentUser, logout, updateProfile, changePassword } from "@/lib/auth";
-import { deleteUser, userCategoriesOf } from "@/lib/store";
+import { deleteUser } from "@/lib/store";
 import { usePreferences } from "@/lib/preferences";
 
 function SettingsPage() {
@@ -96,7 +97,7 @@ function ProfileTab({
 
   const persistUser = (next) => {
     // local-only update of the cached session (server is updated separately)
-    localStorage.setItem("smarthack_session", JSON.stringify(next));
+    updateSession(next);
     setUser(next);
   };
 
@@ -191,7 +192,7 @@ function ProfileTab({
       alert(e.message || "Could not delete your account.");
       return; // e.g. a judge who has already scored projects — stay signed in
     }
-    localStorage.removeItem("smarthack_session");
+    clearSession();
     removeAvatar(user.email);
     navigate("/");
   };
@@ -278,15 +279,12 @@ function ProfileTab({
 
       {["judge", "mentor"].includes(user.role) && (
         <>
-          <h3 className="text-xl font-bold mt-8 mb-1">Categories &amp; expertise</h3>
+          <h3 className="text-xl font-bold mt-8 mb-1">Specializations</h3>
           <p className="text-sm text-gray-500 mb-4">
-            You can only be assigned to hackathons in your categories (an admin manages them). Your expertise is optional extra detail for organizers — separate entries with commas.
+            Organizers use these to assign you to hackathons in your areas{user.role === "judge" ? " (at least one is required)" : ""}. Separate entries with commas.
           </p>
           <div className="divide-y border-y">
-            <Row label="Categories">
-              <span>{(userCategoriesOf(user.email).length ? userCategoriesOf(user.email) : user.categories || []).join(", ") || <span className="text-red-600 italic">none yet — ask an admin to assign you a category</span>}</span>
-            </Row>
-            <Row label="Expertise">
+            <Row label="Areas">
               {editingSpecs ? (
                 <div className="flex gap-2 flex-1">
                   <input value={specs} onChange={(e) => setSpecs(e.target.value)} placeholder="e.g. AI, Web, Cybersecurity"

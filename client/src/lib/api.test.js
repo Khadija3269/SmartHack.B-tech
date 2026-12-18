@@ -7,7 +7,7 @@ const respond = (status, body) =>
 describe("api: rejected login tokens", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    localStorage.setItem("smarthack_session", JSON.stringify({ email: "a@t.com", token: "stale" }));
+    sessionStorage.setItem("smarthack_session", JSON.stringify({ email: "a@t.com", token: "stale" }));
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); });
 
@@ -17,7 +17,7 @@ describe("api: rejected login tokens", () => {
       message: "Your session has expired. Please log in again.",
       sessionExpired: true,
     });
-    expect(localStorage.getItem("smarthack_session")).toBeNull();
+    expect(sessionStorage.getItem("smarthack_session")).toBeNull();
   });
 
   it("sends the saved token with every request", async () => {
@@ -30,8 +30,8 @@ describe("api: rejected login tokens", () => {
   it("leaves other errors (and logged-out 401s) alone", async () => {
     vi.stubGlobal("fetch", respond(400, { error: "Nope", errors: ["a", "b"] }));
     await expect(api.post("/x", {})).rejects.toMatchObject({ message: "Nope", errors: ["a", "b"] });
-    expect(localStorage.getItem("smarthack_session")).not.toBeNull();
-    localStorage.clear();
+    expect(sessionStorage.getItem("smarthack_session")).not.toBeNull();
+    sessionStorage.clear();
     vi.stubGlobal("fetch", respond(401, { error: "Missing auth token." }));
     await expect(api.get("/x")).rejects.toMatchObject({ message: "Missing auth token." });
   });

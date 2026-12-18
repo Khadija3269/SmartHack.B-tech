@@ -168,6 +168,11 @@ export function SiteHeader({ active }) {
             </Link>
           )}
 
+          {/* Certificate verification — public */}
+          <Link to="/verify-certificate" className={linkClass("verify")}>
+            {t("Verify Certificate")}
+          </Link>
+
           {/* Settings */}
           <Link to="/settings" className={linkClass("settings")}>
             {t("Settings")}

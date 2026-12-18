@@ -148,10 +148,6 @@ function AdminDashboard() {
             <span className="flex items-center gap-3 font-semibold"><span>🔎</span> Search Teams</span>
             <span className="text-gray-400">›</span>
           </Link>
-          <Link to="/judges-mentors" className="flex items-center justify-between p-5 hover:bg-gray-50">
-            <span className="flex items-center gap-3 font-semibold"><span>🏷️</span> Judges &amp; Mentors by Category</span>
-            <span className="text-gray-400">›</span>
-          </Link>
           <Link to="/judge-assignments" className="flex items-center justify-between p-5 hover:bg-gray-50">
             <span className="flex items-center gap-3 font-semibold"><span>⚖️</span> Judge Assignments</span>
             <span className="text-gray-400">›</span>
@@ -160,12 +156,8 @@ function AdminDashboard() {
             <span className="flex items-center gap-3 font-semibold"><span>🧭</span> Mentor History</span>
             <span className="text-gray-400">›</span>
           </Link>
-          <Link to="/judge-history" className="flex items-center justify-between p-5 hover:bg-gray-50">
-            <span className="flex items-center gap-3 font-semibold"><span>📜</span> Judge History</span>
-            <span className="text-gray-400">›</span>
-          </Link>
-          <Link to="/mentor-assignments" className="flex items-center justify-between p-5 hover:bg-gray-50">
-            <span className="flex items-center gap-3 font-semibold"><span>🧑‍🏫</span> Mentor Assignments</span>
+          <Link to="/admin-shared-files" className="flex items-center justify-between p-5 hover:bg-gray-50">
+            <span className="flex items-center gap-3 font-semibold"><span>📎</span> Shared Files</span>
             <span className="text-gray-400">›</span>
           </Link>
           <Link to="/certificates" className="flex items-center justify-between p-5 hover:bg-gray-50">

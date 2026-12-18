@@ -61,7 +61,7 @@ describe("login", () => {
     expect(result.token).toBe("jwt-abc");
     expect(result.fullName).toBe("Jane Doe");
 
-    const stored = JSON.parse(localStorage.getItem(SESSION_KEY));
+    const stored = JSON.parse(sessionStorage.getItem(SESSION_KEY));
     expect(stored.email).toBe("jane@test.com");
     expect(stored.token).toBe("jwt-abc");
   });
@@ -70,7 +70,7 @@ describe("login", () => {
     api.post.mockRejectedValueOnce(new Error("Invalid credentials"));
 
     await expect(login("jane@test.com", "wrong")).rejects.toThrow("Invalid credentials");
-    expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   });
 
   it("currentUser reflects the session created by login, and nothing before it", async () => {
@@ -99,5 +99,36 @@ describe("logout", () => {
     logout();
 
     expect(currentUser()).toBeNull();
+  });
+});
+
+describe("independent sessions per tab", () => {
+  it("a session saved in one tab is not overwritten by another tab's login", async () => {
+    // Tab A logs in as an admin.
+    api.post.mockResolvedValueOnce({ token: "t-admin", user: { id: "a", name: "Admin", email: "admin@t.com", role: "admin" } });
+    await login("admin@t.com", "pw");
+    const tabA = sessionStorage.getItem(SESSION_KEY);
+    // Simulate tab B: its own (empty) sessionStorage, same localStorage.
+    sessionStorage.clear();
+    sessionStorage.setItem(SESSION_KEY + "_out", "1"); // tab B starts signed out
+    expect(currentUser()).toBeNull();
+    api.post.mockResolvedValueOnce({ token: "t-mentor", user: { id: "m", name: "Mentor", email: "mentor@t.com", role: "mentor" } });
+    await login("mentor@t.com", "pw");
+    expect(currentUser().role).toBe("mentor");
+    // Back in tab A, it is still the admin.
+    sessionStorage.setItem(SESSION_KEY, tabA);
+    expect(currentUser().role).toBe("admin");
+    expect(currentUser().token).toBe("t-admin");
+  });
+
+  it("logging out in one tab leaves the other tab signed in", async () => {
+    api.post.mockResolvedValueOnce({ token: "t1", user: { id: "p", name: "P", email: "p@t.com", role: "participant" } });
+    await login("p@t.com", "pw");
+    const tabA = sessionStorage.getItem(SESSION_KEY);
+    logout(); // tab B (same account) logs out
+    expect(currentUser()).toBeNull();
+    sessionStorage.clear();
+    sessionStorage.setItem(SESSION_KEY, tabA); // tab A
+    expect(currentUser().email).toBe("p@t.com");
   });
 });

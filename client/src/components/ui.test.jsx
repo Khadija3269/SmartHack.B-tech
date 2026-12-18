@@ -17,7 +17,7 @@ import UsersSummary from "./UsersSummary";
 import Archive from "./Archive";
 
 const future = "2099-12-31";
-const login = (u) => localStorage.setItem("smarthack_session", JSON.stringify(u));
+const login = (u) => sessionStorage.setItem("smarthack_session", JSON.stringify(u));
 const wrap = (ui, path = "/") => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
 
 beforeEach(() => {

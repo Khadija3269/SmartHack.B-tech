@@ -68,7 +68,7 @@ export function addDays(dateStr, n) {
 }
 
 // The earliest dates, on or after the requested start (never in the past), where an event of the same
-// length doesn't overlap any of `others` (pass the hackathons it could clash with: same location or a shared category).
+// length doesn't overlap any of `others` (pass only the hackathons at the same location).
 export function suggestFreeSlot(startDate, endDate, others = [], today = localDateStr()) {
   if (!isValidDateStr(startDate) || !isValidDateStr(endDate) || endDate < startDate) return null;
   const length = inclusiveDays(startDate, endDate);
@@ -138,7 +138,7 @@ export const HACKATHON_POLICIES = [
   `Choose 1 to ${MAX_CATEGORIES} categories; organizers can only use categories assigned to them.`,
   "Team size must be readable (e.g. “2–5 members”), at least 1 and at most 50.",
   "Timeline milestones must have a name and a date/time inside the event, with no two at the same time.",
-  "Hackathons can run at the same time only if they differ in both location and category: overlapping dates with the same location or a shared category is a clash.",
+  "Two hackathons can't use the same location on overlapping days.",
 ];
 
 // ───────────────────────── Hackathon status (Member 1 / Member 3) ─────────────────────────
@@ -288,30 +288,18 @@ export function validateHackathon(input, { existing = null, others = [], today =
   }
 
   // --- clashes with other hackathons ---
-  // Any number of hackathons can run in parallel. Two ACTIVE hackathons clash only when their dates
-  // overlap AND they share something: the same location (a venue can't be double-booked) or a
-  // category (they'd compete for the same participants, judges and mentors). Archived (ended or
-  // deleted) ones don't count. The same event also can't be created twice.
+  // Many hackathons can run in parallel; what can't happen is two of them using the SAME location
+  // (the shared resource) on overlapping days. The same event also can't be created twice.
   if (rangeOk) {
-    const title = norm(input.title);
     const loc = norm(input.location);
-    const myCats = hackathonCategories(input).map((c) => c.toLowerCase());
+    const title = norm(input.title);
     for (const o of others) {
       if (!o || o.archived) continue;
-      if (!isValidDateStr(o.startDate) || !isValidDateStr(o.endDate)) continue;
-      if (title && norm(o.title) === title && o.startDate === startDate) {
-        errors.push(`"${o.title}" already exists with the same start date.`);
-        continue;
-      }
-      if (!rangesOverlap(startDate, endDate, o.startDate, o.endDate)) continue;
-      const sameLoc = loc && norm(o.location) === loc;
-      const shared = hackathonCategories(o).filter((c) => myCats.includes(c.toLowerCase()));
-      if (sameLoc && shared.length) {
-        errors.push(`Clashes with "${o.title}" (${o.startDate} → ${o.endDate}) — same location (${o.location}) and same category (${shared.join(", ")}) on overlapping dates. Pick other dates.`);
-      } else if (sameLoc) {
+      const overlap = rangesOverlap(startDate, endDate, o.startDate, o.endDate);
+      if (loc && norm(o.location) === loc && overlap) {
         errors.push(`Clashes with "${o.title}" (${o.startDate} → ${o.endDate}) — it already has ${o.location} booked on those dates. Pick other dates or another location.`);
-      } else if (shared.length) {
-        errors.push(`Clashes with "${o.title}" (${o.startDate} → ${o.endDate}) — it's also in ${shared.join(", ")} on those dates. Pick other dates or a different category.`);
+      } else if (title && norm(o.title) === title && o.startDate === startDate) {
+        errors.push(`"${o.title}" already exists with the same start date.`);
       }
     }
   }

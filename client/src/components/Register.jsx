@@ -80,10 +80,10 @@ function RegisterPage() {
         return setError("Please fill in your bio, experience and reason.");
       if (!cvData) return setError("Please upload your CV (PDF / DOC).");
     }
-    if (["organizer", "judge", "mentor"].includes(role) && categories.length === 0)
-      return setError(role === "organizer"
-        ? "Please select at least one category you will organize."
-        : `Please select at least one category you will ${role === "judge" ? "judge" : "mentor"}.`);
+    if (role === "judge" && specList().length === 0)
+      return setError("Please add at least one area of specialization (e.g. AI, Web, Cybersecurity).");
+    if (role === "organizer" && categories.length === 0)
+      return setError("Please select at least one category you will organize.");
 
     setSubmitting(true);
     try {
@@ -92,7 +92,7 @@ function RegisterPage() {
         bio: isPro ? bio : "", experience: isPro ? experience : "",
         reason: isPro ? reason : "", cvName: isPro ? cvName : "",
         cvData: isPro ? cvData : "",
-        categories: ["organizer", "judge", "mentor"].includes(role) ? categories : [],
+        categories: role === "organizer" ? categories : [],
         specializations: ["judge", "mentor"].includes(role) ? specList() : [],
       });
       if (isPro) {
@@ -207,18 +207,28 @@ function RegisterPage() {
                 {["judge", "mentor"].includes(role) && (
                   <div>
                     <label className={labelClass} htmlFor="reg-specs">
-                      {t("Areas of expertise (optional)")}
+                      {t("Areas of specialization")}{role === "judge" ? " *" : ""}
                     </label>
                     <input id="reg-specs" className={textareaClass} value={specializations} onChange={(e) => setSpecializations(e.target.value)}
-                      placeholder={t("Comma-separated, e.g. NLP, UX research, cloud security")} />
-                    <p className="text-white/70 text-[10px] mt-1">{t("Extra detail shown to organizers. You can change it later in Settings.")}</p>
+                      placeholder={t("Comma-separated, e.g. AI, Web, Cybersecurity")} />
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {getCategories().map((c) => {
+                        const on = specList().some((s) => s.toLowerCase() === c.toLowerCase());
+                        return (
+                          <button type="button" key={c}
+                            onClick={() => setSpecializations(on ? specList().filter((s) => s.toLowerCase() !== c.toLowerCase()).join(", ") : [...specList(), c].join(", "))}
+                            className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${on ? "bg-[#cfe0f3] text-[#1f3a68] border-[#cfe0f3]" : "bg-transparent text-white border-white/60"}`}>
+                            {on ? "✓ " : "+ "}{t(c)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-white/70 text-[10px] mt-1">{t("Used to match you with hackathons in these areas. You can change them later in Settings.")}</p>
                   </div>
                 )}
-                {["organizer", "judge", "mentor"].includes(role) && (
+                {role === "organizer" && (
                   <div>
-                    <label className={labelClass}>{role === "organizer"
-                      ? t("Categories you will organize (pick at least one)")
-                      : role === "judge" ? t("Categories you will judge (pick at least one)") : t("Categories you will mentor (pick at least one)")}</label>
+                    <label className={labelClass}>{t("Categories you will organize (pick at least one)")}</label>
                     <div className="flex flex-wrap gap-2">
                       {getCategories().map((c) => (
                         <button
@@ -234,9 +244,7 @@ function RegisterPage() {
                         </button>
                       ))}
                     </div>
-                    <p className="text-white/70 text-[10px] mt-1">{role === "organizer"
-                      ? t("You will only be able to manage hackathons in these categories. An admin can change this later.")
-                      : t("You can only be assigned to hackathons in these categories. An admin can change this later.")}</p>
+                    <p className="text-white/70 text-[10px] mt-1">{t("You will only be able to manage hackathons in these categories. An admin can change this later.")}</p>
                   </div>
                 )}
                 <div>

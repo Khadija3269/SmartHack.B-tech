@@ -7,7 +7,7 @@ import {
 
 const TODAY = "2026-11-14";
 const base = {
-  title: "New Hack", category: "Web", startDate: "2026-12-01", endDate: "2026-12-03", location: "Muscat Hub",
+  title: "New Hack", startDate: "2026-12-01", endDate: "2026-12-03", location: "Muscat Hub",
   duration: "48 Hours", teamSize: "2–5 members", submissionDeadline: "2026-12-02", timeline: [], description: "A hackathon.",
   closingDate: "2026-12-10",
 };
@@ -72,20 +72,13 @@ test("timeline: complete, inside the event, no clashes", () => {
   assert.deepEqual(v({ timeline: [{ label: "A", date: "2026-12-01T09:00" }, { label: "", date: "" }] }), []);
 });
 
-test("clashes: overlapping dates + same location or shared category; otherwise parallel is fine", () => {
-  // base: Web, Muscat Hub, 2026-12-01 → 2026-12-03
-  const other = { id: "x", title: "Other", location: " muscat HUB ", category: "AI", startDate: "2026-12-03", endDate: "2026-12-05" };
-  // same venue (case/space-insensitive), overlapping day -> clash even in another category
-  assert.ok(has(v({}, { others: [other] }), /already has .* booked/));
-  // same category elsewhere on overlapping days -> clash
-  assert.ok(has(v({}, { others: [{ ...other, location: "Salalah", category: "Web" }] }), /also in Web/));
-  // shared category via the extra-categories list
-  assert.ok(has(v({ categories: ["Web", "Mobile"] }, { others: [{ ...other, location: "Salalah", category: "AI", categories: ["AI", "mobile"] }] }), /also in mobile/));
-  // both shared -> one clash message naming both
-  assert.ok(has(v({}, { others: [{ ...other, category: "Web" }] }), /same location .* and same category/));
-  // different venue AND different category -> may run at the same time
+test("clashes: same location + overlapping dates; parallel events elsewhere are fine; archived are ignored", () => {
+  const other = { id: "x", title: "Other", location: " muscat HUB ", startDate: "2026-12-03", endDate: "2026-12-05" };
+  // same venue (case/space-insensitive), overlapping day -> clash
+  assert.ok(has(v({}, { others: [other] }), /Clashes with "Other"/));
+  // a different venue may run at the same time
   assert.deepEqual(v({}, { others: [{ ...other, location: "Salalah" }] }), []);
-  // fine when the dates don't overlap
+  // the same venue is fine when the dates don't overlap
   assert.deepEqual(v({}, { others: [{ ...other, startDate: "2026-12-04", endDate: "2026-12-06" }] }), []);
   assert.deepEqual(v({}, { others: [{ ...other, startDate: "2026-11-27", endDate: "2026-11-30" }] }), []);
   // ending on the day the other one starts is the same day -> clash
