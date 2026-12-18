@@ -1,4 +1,4 @@
-# HackHub — Hackathon Management System
+# SmartHack — Hackathon Management System
 
 A full-stack platform for running hackathons end to end: organizers create and manage events,
 participants join and submit projects, judges score them against a shared rubric, mentors guide
