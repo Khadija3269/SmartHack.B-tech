@@ -10,6 +10,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 
 const pct = (v) => `${Math.round((v || 0) * 100)}%`;
 
+
 // Member 2 — Judge Assignment Monitoring: every hackathon's judges, whether their specialization
 // fits, and how far each judge has got. Also lists judges with no assignment.
 function JudgeAssignmentsPage() {
